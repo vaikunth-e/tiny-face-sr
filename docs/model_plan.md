@@ -1,19 +1,12 @@
-# Desktop quality-model plan — v1
+# Desktop quality-model plan — v2
 
-**Status:** Approved research direction; reference inference and fine-tuning are not implemented by the repository refactor.
+**Status:** Initial RRDB reference execution and the one-scene overall review completed. The broader v1.2.0 [quality screen](quality_screen.md) is implemented; new pretrained candidate execution remains pending.
 
-Establish a model that visibly improves real camera images on a desktop without an initial embedded model-storage ceiling. Measure resource use, but defer camera feasibility and compression decisions until a useful quality result exists. CUDA is preferred where available; portable inference should remain possible on CPU.
+First establish very good desktop images without an embedded model-storage, latency or operator ceiling. Keep RealESRGAN as a measured development reference and test HAT-L reconstruction, standard/sharper HAT GAN, CodeFormer face restoration at two fidelity settings and SUPIR diffusion restoration. These compare complete pretrained systems; they do not isolate architecture or loss effects. No generative family is excluded merely because it is generative.
 
-Start from RRDBNet with Real-ESRGAN x4plus perceptual weights and RealESRNet x4plus reconstruction-oriented weights. The planned configuration has 64 feature channels, 23 residual-in-residual dense blocks and growth width 32. It extracts features, processes a deep dense/residual trunk, upsamples twice by 2×, and predicts RGB directly. It must have its own adapter, not bicubic-residual postprocessing.
+Assess fine-detail visibility separately from overall preference, facial resemblance and artifacts. Use the same frozen input, confirmed ROI and comparison background. Preserve raw predictions, exact checkpoint identities, settings and failures locally. Distinguish computational failures from image-quality failures. Larger desktop models are references, not deployment promises.
 
-Acquire official checkpoints, retain upstream licenses and record hashes before treating results as reproducible. The first comparison uses bicubic, recovered C16 FP32, RealESRNet and Real-ESRGAN on exactly the same frozen development image. Prefer whole-frame 320×240 inference to 1280×960 and inspect matching face regions at equal display sizes. Keep optional face restoration disabled initially. If required, validate tiled inference and its context against whole-image inference before comparing quality.
-
-| Stage | Intervention | Decision |
-|---|---|---|
-| Reference | Official pretrained inference | Is useful improvement already available? |
-| Domain adaptation | Camera-like/native-scale data with L1 | Does application matching help fidelity? |
-| Perceptual branch | Same parent/data/update budget plus perceptual loss | Does detail improve without objectionable artifacts? |
-| Optional adversarial branch | Separately justified fine-tuning | Is texture worth the artifact risk? |
+Use known-reference validation controls to investigate reconstruction fidelity, acknowledging their simplified degradation and possible overlap with upstream pretraining. If available pretrained systems still miss important features, investigate camera-matched data/degradation and fine-tuning before concluding model size is the limitation. GAN and perceptual training remain available when justified by evidence.
 
 Preserve frozen FFHQ partitions and keep the test split out of model selection. Development scenes used to choose architecture/settings cannot become unseen confirmation. Evaluate selected settings on a separately frozen camera set. Report wins/ties/losses, artifacts, facial geometry, hair/skin/eye detail and failure examples. Synthetic PSNR/SSIM is complementary; absent aligned camera HR, generated texture is not measured recovery.
 

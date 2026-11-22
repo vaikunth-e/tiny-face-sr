@@ -90,3 +90,22 @@ The single-image INT8 development comparison used one confirmed native ROI and n
 FP32 inference completed on the same scene; all nine review rows remained pending in its returned report. Qualitative assessment still found marginal benefit across widths. Quantization was therefore unlikely to be the sole explanation, but direct FP32/INT8 numerical equivalence or a completed blinded ranking was not established. Possible causes include shallow context, whole-face versus native-patch training mismatch, conservative reconstruction loss and camera degradation differences. They remain hypotheses.
 
 The unified review retains wins, ties and losses, direct model pairs, artifact flags, missing review rows, and scene-weighted rates. Changed pixels, larger dimensions or successful inference cannot replace useful visual improvement. Stronger desktop references are the next approved experiment; compression follows an actual quality result.
+
+
+## Desktop quality ceiling review
+
+
+One rater completed 28 blind comparisons on one camera scene in the v1.2.2 screen.
+CodeFormer w=0.9 went 7–0–0, w=0.5 went 6–0–1, and sharper Real-HAT-GAN went
+5–0–2. Standard Real-HAT-GAN and RealESRGAN x4plus each went 3–1–3. HAT-L went
+1–1–5, SUPIR v0Q 0–2–5 and bicubic 0–1–6. The overall, fine-detail and
+source-consistency choices agreed on every row. No objectionable artifacts
+were marked. The preferred CodeFormer setting showed visibly stronger
+sharpness and generated detail in this development scene. There was no camera
+HR reference, and the three criteria are observations from the same rater and
+scene. The results select a desktop visual reference for further experiments.
+
+The SUPIR CUDA worker completed after the two setup fixes. Its worker time
+was approximately 3 h 51 min and its peak allocated CUDA memory was about
+15.62 GiB. That measurement covers one run with model-specific timing
+boundaries and does not measure embedded execution.

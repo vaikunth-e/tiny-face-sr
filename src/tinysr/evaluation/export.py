@@ -18,28 +18,37 @@ def public_report(data):
             "bicubic",
             "native_bilinear_display",
             "saved_device_C16",
+            "RealESRNet_x4plus",
+            "RealESRGAN_x4plus",
         }
+        from tinysr.models.quality import CANDIDATES
+
+        allowed.update(CANDIDATES)
         if p.get("first") not in allowed or p.get("second") not in allowed:
             continue
-        pairs.append(
-            {
-                k: p[k]
-                for k in (
-                    "first",
-                    "second",
-                    "first_wins",
-                    "ties",
-                    "second_wins",
-                    "ratings",
-                    "reviewed_scenes",
-                    "scene_mean_first_win_rate",
-                    "scene_mean_tie_rate",
-                    "scene_mean_second_win_rate",
-                    "artifacts",
-                )
-                if k in p
-            }
-        )
+        import math
+
+        safe = {"first": p["first"], "second": p["second"]}
+        for key in ("first_wins", "ties", "second_wins", "ratings", "reviewed_scenes"):
+            value = p.get(key)
+            if type(value) == int and value >= 0:
+                safe[key] = value
+        for key in (
+            "scene_mean_first_win_rate",
+            "scene_mean_tie_rate",
+            "scene_mean_second_win_rate",
+        ):
+            value = p.get(key)
+            if type(value) in (int, float) and math.isfinite(value) and 0 <= value <= 1:
+                safe[key] = value
+        artifacts = p.get("artifacts", {})
+        safe["artifacts"] = {
+            name: artifacts[name]
+            for name in (p["first"], p["second"])
+            if type(artifacts.get(name)) == int and artifacts[name] >= 0
+        }
+        pairs.append(safe)
+
     return {
         "schema": "tinysr.public_metrics.v1",
         "scene_count": int(data.get("scene_count", 0)),

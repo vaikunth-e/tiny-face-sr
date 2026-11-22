@@ -71,6 +71,67 @@ def main(argv=None):
     detection.add_argument("--truth", required=True, type=Path)
     detection.add_argument("--predictions", required=True, type=Path)
     detection.add_argument("--output", required=True, type=Path)
+    reference = sub.add_parser("reference", help="desktop quality-reference experiment")
+    rs = reference.add_subparsers(dest="action", required=True)
+    pre = rs.add_parser("preflight")
+    pre.add_argument("--device", default="cuda")
+    pre.add_argument(
+        "--output", type=Path, default=Path("work/reference_preflight.json")
+    )
+    download = rs.add_parser("fetch")
+    download.add_argument("--cache", type=Path, default=Path("work/reference_weights"))
+    scene = rs.add_parser("scene")
+    scene.add_argument("--source", type=Path, required=True)
+    scene.add_argument("--roi", nargs=4, type=int, required=True)
+    scene.add_argument("--face-confirmed", action="store_true", required=True)
+    scene.add_argument("--output", type=Path, required=True)
+    evaluate = rs.add_parser("compare")
+    evaluate.add_argument("--scenes", type=Path, required=True)
+    evaluate.add_argument("--cache", type=Path, default=Path("work/reference_weights"))
+    evaluate.add_argument("--output", type=Path, required=True)
+    evaluate.add_argument("--device", default="cuda")
+    evaluate.add_argument("--precision", choices=["fp32", "fp16"], default="fp32")
+    package = rs.add_parser("export")
+    package.add_argument("--results", type=Path, required=True)
+    quality = sub.add_parser("quality", help="desktop quality ceiling comparison")
+    qs = quality.add_subparsers(dest="action", required=True)
+    initialize = qs.add_parser("init")
+    initialize.add_argument("--scenes", type=Path, required=True)
+    initialize.add_argument("--output", type=Path, required=True)
+    initialize.add_argument("--reuse-reference", type=Path)
+    control = qs.add_parser("control")
+    control.add_argument("--source", type=Path, required=True)
+    control.add_argument(
+        "--manifest", type=Path, default=Path("data/manifests/ffhq_20000.json")
+    )
+    control.add_argument("--count", type=int, default=8)
+    control.add_argument("--output", type=Path, required=True)
+    acquire = qs.add_parser("fetch")
+    acquire.add_argument("--weights", type=Path, default=Path("work/quality_weights"))
+    setup = qs.add_parser("setup")
+    setup.add_argument("--kind", choices=["codeformer", "supir"], required=True)
+    setup.add_argument("--weights-only", action="store_true")
+    setup.add_argument("--root", type=Path, default=Path("work/quality_runtime"))
+    setup.add_argument(
+        "--configuration", type=Path, default=Path("work/quality_external.json")
+    )
+    setup.add_argument(
+        "--torch-index", default="https://download.pytorch.org/whl/cu126"
+    )
+    run = qs.add_parser("run")
+    run.add_argument("--results", type=Path, required=True)
+    run.add_argument("--weights", type=Path, default=Path("work/quality_weights"))
+    run.add_argument(
+        "--reference-cache", type=Path, default=Path("work/reference_weights")
+    )
+    run.add_argument("--device", default="cuda")
+    run.add_argument("--models", nargs="+")
+    run.add_argument("--external-config", type=Path)
+    for action in ("review", "export"):
+        command = qs.add_parser(action)
+        command.add_argument("--results", type=Path, required=True)
+        if action == "review":
+            command.add_argument("--available", action="store_true")
     a = p.parse_args(argv)
     if a.command == "capabilities":
         from tinysr.common.device import environment
@@ -167,6 +228,83 @@ def main(argv=None):
         from tinysr.evaluation.export import export_metrics
 
         export_metrics(a.results, a.output)
+    elif a.command == "quality":
+        from tinysr.evaluation.quality_screen import (
+            initialize,
+            run_screen,
+            prepare_review,
+            export_package,
+        )
+
+        if a.action == "init":
+            initialize(a.scenes, a.output, a.reuse_reference)
+        elif a.action == "control":
+            from tinysr.evaluation.quality_control import prepare_control
+
+            print(
+                "Known-reference screen:",
+                prepare_control(a.source, a.manifest, a.output, a.count),
+            )
+        elif a.action == "fetch":
+            from tinysr.models.quality import fetch_hats
+
+            fetch_hats(a.weights)
+        elif a.action == "setup":
+            from tinysr.models.quality_setup import setup
+
+            setup(a.kind, a.root, a.configuration, a.torch_index, a.weights_only)
+        elif a.action == "run":
+            result = run_screen(
+                a.results,
+                a.weights,
+                a.reference_cache,
+                a.device,
+                a.models,
+                a.external_config,
+            )
+            print("Image-free result package:", a.results / "metrics_only.zip")
+            return (
+                2
+                if any(
+                    result["candidates"][n] != "complete"
+                    for n in (a.models or result["requested_models"])
+                )
+                else 0
+            )
+        elif a.action == "review":
+            print(json.dumps(prepare_review(a.results, a.available), indent=2))
+            print("Review CSV:", a.results / "local_only/review.csv")
+        else:
+            # recompute ratings so an export cannot use a stale review summary
+            if (a.results / "local_only/blind_key.json").exists():
+                prepare_review(a.results)
+            print("Image-free result package:", export_package(a.results))
+    elif a.command == "reference":
+        if a.action == "fetch":
+            from tinysr.models.references import fetch
+
+            fetch(a.cache)
+        else:
+            from tinysr.evaluation.references import (
+                preflight,
+                freeze_one,
+                compare_references,
+                results_package,
+            )
+
+            if a.action == "preflight":
+                preflight(a.output, a.device)
+            elif a.action == "scene":
+                freeze_one(a.source, a.roi, a.output)
+            elif a.action == "compare":
+                compare_references(a.scenes, a.cache, a.output, a.device, a.precision)
+                print(
+                    "Inference complete; review images locally under",
+                    a.output / "local_only",
+                )
+                print("Image-free result package:", a.output / "metrics_only.zip")
+            else:
+                print("Image-free result package:", results_package(a.results))
     elif a.command == "score-detections":
         from tinysr.evaluation.detection import score
         from tinysr.common.io import write_json

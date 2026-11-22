@@ -17,3 +17,5 @@ local.json
 *.pth
 *.pt
 !models/baselines/**
+
+/CONTEXT.md

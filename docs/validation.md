@@ -1,4 +1,34 @@
-# Validation — v1.0.0
+# Validation
+
+## SUPIR text initialization — v1.2.2
+
+Eighteen targeted checks pass: six new CPU tensor-loading/factory checks, ten existing transport/setup checks and two inherited process/acquisition regressions. The new checks use a small untrained module and local safetensors fixture to verify exact retained tensor values, complete key/shape coverage, rejection of unsupported profiles, restoration after failures and the single-encoder contract.
+
+The pinned upstream embedder and full-model loading order were inspected directly. The official SDXL safetensors header was inspected with bounded range reads and contains 390 OpenCLIP text tensors. A real OpenCLIP 2.17.1 architecture was constructed on the metadata-only device; all 390 nonvisual state keys and shapes match that header, without allocating pretrained model data or running inference. No full pretrained model inference, GPU execution or new camera quality evaluation is claimed. Earlier candidate results are preserved independently of this initialization fix.
+
+## Download recovery — v1.2.1
+
+Ten focused transport/setup tests pass. A real local HTTP server exercises interrupted responses, cross-invocation resume, invalid range handling, pinned SHA256 rejection, conflicting identity records, reuse of verified complete files, transient/permanent HTTP failures and writer locks. The weights-only setup check verifies installer skipping, import preflight and preservation of other model profiles.
+
+Small live byte-range probes confirmed `206` responses and the requested offsets/totals at the pinned SUPIR mirror and SDXL publisher endpoints. These checks do not constitute a full checkpoint acquisition, Windows execution or pretrained inference. Existing v1.2.0 model workflow evidence below is inherited; new transport tests are scoped to the changed subsystem.
+
+## Quality ceiling screen — v1.2.0
+
+The full suite passes **56 tests**, including 13 new quality-screen checks. These cover a real forward pass through a small untrained HAT descriptor on irregular dimensions, source/ROI/background verification before reuse, candidate resumption, retained failures, three independent review criteria, explicit partial-candidate review, frozen candidate sets, locks, atomic acquisition/retry receipts, external process requests and identity records, validation-only known-reference scoring and private-field exclusion. Existing camera, baseline numerical, dataset and resume tests remain passing.
+
+Official HAT/SUPIR folder metadata was inspected to verify fixed checkpoint file IDs and the sharper HAT filename. Both pinned upstream codebases were inspected; CodeFormer inference components and its native-coordinate helper behavior were checked locally, and SUPIR inference component imports were exercised. The import checks are separate from model construction and inference. The external setup commands run their own component checks before checkpoint acquisition.
+
+No official pretrained forward pass or camera quality evaluation was performed as part of these implementation checks. The later [one-scene desktop comparisons](history/findings.md#desktop-quality-ceiling-review) provide separate CUDA and visual evidence.
+
+## Reference experiment — v1.1.0
+
+The full suite passes **43 tests**, including 11 new reference checks. These exercise full architecture parameter/key layout, strict EMA checkpoint selection using a compact untrained network, direct-RGB compositing, complete versus partial download publication, corrupted cache rejection, failed CUDA preflight receipts, inference-failure packaging, six-pair review preparation and public export privacy. The existing 32 regressions remain passing.
+
+A CPU convolution preflight executed successfully. Actual CUDA, official release-weight acquisition and official pretrained inference are deliberately pending on the execution machine. No camera images or full-capacity pretrained evaluations were run here. Generated images and untrained small networks are software witnesses, not a quality baseline.
+
+The patch is prepared against the source tree corresponding to the reported cleaned v1.0.0 baseline. The upstream BasicSR license accompanies the adapted source. Metrics and cached artifacts are created under ignored work directories.
+
+## Migration baseline — v1.0.0
 
 ## Executed migration checks
 
@@ -36,6 +66,6 @@ The initial Git commit uses a neutral project identity and synthetic epoch metad
 - Actual CUDA training and CUDA resume behavior in this revision
 - New TensorFlow export execution, representative calibration and subsequent camera loading
 - Installation across all advertised dependency ranges and operating systems
-- Stronger reference-model checkpoint acquisition/inference and held-out visual evaluation
+- New quality-screen pretrained candidate execution and held-out visual evaluation
 
 Historical physical measurements remain attached to predecessor versions in `history/findings.md`. They are not automatically transferred to this refactored release. No firmware, camera filesystem or existing local image dataset was changed during migration.

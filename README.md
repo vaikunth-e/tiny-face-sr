@@ -2,7 +2,7 @@
 
 TinySR develops face-aware 4× super-resolution from QVGA images and an OpenMV RT1062 camera implementation. Desktop tools cover data preparation, training, inference, comparison, and conversion. The camera implementation creates the complete output image on the device.
 
-Version: **1.0.0**. Read [CONTEXT.md](CONTEXT.md) for current evidence and pending work. The recovered small models are functional baselines; meaningful visual improvement on real camera images remains an open objective. The stronger desktop model direction is recorded in [the model plan](docs/model_plan.md).
+Version **1.2.2**. Read the [technical findings](docs/history/findings.md) for the evidence behind the baseline and desktop comparisons. Meaningful visual improvement on real camera images remains an open objective.
 
 ## 1. Install
 
@@ -42,6 +42,14 @@ If conversion dependencies conflict with the CUDA environment, use a separate co
 ```
 
 `models verify` needs PyTorch, NumPy, and a TFLite interpreter. It does not measure camera performance or perceptual image quality. Baseline assets are resolved relative to the checkout; set `TINYSR_ROOT` to that checkout if installing the package elsewhere. Keep private data and output under ignored `work/` or an external directory.
+
+## Desktop quality-reference experiment
+
+The `reference` command adds GPU preflight, official RRDBNet checkpoint acquisition, same-scene comparison, and image-free result packaging. Start with [reference_experiment.md](docs/reference_experiment.md). Outputs and cached weights belong under ignored `work/`. Six blinded pairs compare bicubic, C16 FP32, RealESRNet x4plus and Real-ESRGAN x4plus per scene. This is desktop research; it does not change the camera program or deploy new weights.
+
+## Desktop quality ceiling screen
+
+The broader [quality screen](docs/quality_screen.md) compares HAT-L, standard/sharper HAT GAN, CodeFormer fidelity settings and SUPIR against RealESRGAN and bicubic. It reuses matching completed reference predictions, runs candidates sequentially, preserves failed attempts and separates fine-detail, source-consistency and overall preference ratings. Optional external models use isolated ignored environments. A separate validation-only known-reference control measures synthetic reconstruction. No camera deployment limit is imposed during this quality search.
 
 ## 2. Run the camera pipeline
 
@@ -156,7 +164,7 @@ git diff --cached --stat
 
 Run the checks supplied with the patch before committing. If the base differs, resolve the change deliberately rather than forcing it. A normal revert can undo a committed update without deleting local datasets or results. This describes patch mechanics; branch/review conventions belong to the collaborating group.
 
-Technical state lives in `CONTEXT.md`; detailed evidence lives in `docs/history/`. Remove obsolete source and temporary investigations after preserving their technical findings. Retain useful regression coverage. Keep personal records, dates, local settings and environment inventories out of tracked files and release contents.
+Technical findings live in `docs/history/`. Keep working notes, captures, checkpoints and results in ignored storage. Use one checkout for source and remove generated verification copies once their results are recorded.
 
 ## Source map
 

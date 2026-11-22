@@ -7,7 +7,7 @@ from pathlib import Path
 from tinysr.common.io import write_json
 
 
-def summarize_review(folder):
+def summarize_review(folder, preference_field="preference", write=True):
     """Retain wins, ties and losses for every model pair without inflating scene counts"""
     folder = Path(folder)
     report = json.loads((folder / "comparison.json").read_text())
@@ -32,7 +32,7 @@ def summarize_review(folder):
         seen.add(identity)
         if (
             not row["rater_id"]
-            or row["preference"] not in ("A", "B", "tie")
+            or row.get(preference_field) not in ("A", "B", "tie")
             or any(
                 row.get(k) not in ("yes", "no")
                 for k in ("objectionable_artifact_A", "objectionable_artifact_B")
@@ -56,7 +56,7 @@ def summarize_review(folder):
                 "scenes": {},
             },
         )
-        winner = None if row["preference"] == "tie" else key[row["preference"]]
+        winner = None if row[preference_field] == "tie" else key[row[preference_field]]
         pair[
             (
                 "ties"
@@ -92,5 +92,6 @@ def summarize_review(folder):
         "pairs": list(pairs.values()),
         "quality_gate_automatically_established": False,
     }
-    write_json(folder / "review_summary.json", result)
+    if write:
+        write_json(folder / "review_summary.json", result)
     return result
