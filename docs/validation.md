@@ -1,5 +1,11 @@
 # Validation
 
+## Camera viewer
+
+The repository suite passed 75 checks. Two optional quality-screen checks were skipped because `spandrel` and `gdown` were unavailable. Viewer checks cover the shared still/stream API, startup cleanup, framebuffer validation, strict FPS accounting, and actual CPU C16 inference with an unchanged bicubic exterior.
+
+A Tk window driven by a synthetic 30 FPS camera exercised preview, byte-identical JPEG capture, open, ROI selection, 4× C16 export and disconnect. It displayed about 30 FPS during that smoke check. The result isolates host UI behavior. Sustained QVGA throughput, physical capture and reconnect on an OpenMV and Windows execution remain to be verified with the [viewer benchmark](camera_viewer.md#measure-the-live-preview).
+
 ## SUPIR text initialization — v1.2.2
 
 Eighteen targeted checks pass: six new CPU tensor-loading/factory checks, ten existing transport/setup checks and two inherited process/acquisition regressions. The new checks use a small untrained module and local safetensors fixture to verify exact retained tensor values, complete key/shape coverage, rejection of unsupported profiles, restoration after failures and the single-encoder contract.

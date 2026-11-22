@@ -43,9 +43,12 @@ class OpenMV:
     def __enter__(self):
         return self
 
-    def __exit__(self, *_):
+    def __exit__(self, error_type, *_):
         try:
             self.stop()
+        except OSError:
+            if error_type is None:
+                raise
         finally:
             self.port.close()
 
@@ -98,9 +101,12 @@ class OpenMV:
         self.enable_fb()
         self.execute(code)
 
-    def get_jpeg(self, expected=None):
+    def get_jpeg(self, expected=None, *, timeout=None):
+        deadline = time.monotonic() + timeout if timeout is not None else None
         self.cmd(CMD["frame_size"], 12)
-        w, h, size = struct.unpack("<III", self.read(12))
+        w, h, size = struct.unpack(
+            "<III", self.read(12, timeout if timeout is not None else 4)
+        )
         if not w or not h or not size:
             return None
         if expected and (w, h) != expected:
@@ -108,10 +114,15 @@ class OpenMV:
         if size < 4 or size > 12_000_000:
             raise RuntimeError(f"Invalid framebuffer size {size}")
         self.cmd(CMD["frame_dump"], size)
-        buf = self.read(size, timeout=max(5, size / 100_000))
+        remaining = (
+            max(5, size / 100_000) if deadline is None else deadline - time.monotonic()
+        )
+        buf = self.read(size, timeout=remaining)
         if not (buf.startswith(b"\xff\xd8") and buf.endswith(b"\xff\xd9")):
             raise RuntimeError("JPEG transfer missing valid start/end markers")
         with Image.open(io.BytesIO(buf)) as im:
+            if im.format != "JPEG" or im.size != (w, h):
+                raise RuntimeError("JPEG does not match the framebuffer header")
             im.verify()
         return buf
 

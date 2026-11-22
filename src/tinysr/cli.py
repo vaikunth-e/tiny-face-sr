@@ -24,6 +24,11 @@ def main(argv=None):
     conv.add_argument("--output", type=Path, required=True)
     camera = sub.add_parser("camera")
     cs = camera.add_subparsers(dest="action", required=True)
+    viewer = cs.add_parser("view", help="preview, capture and upscale photos")
+    viewer.add_argument("--port", help="camera port to open at startup")
+    viewer.add_argument("--photos", type=Path, default=Path("work/camera_photos"))
+    viewer.add_argument("--device", default="auto", help="C16 device: auto, cuda or cpu")
+    viewer.add_argument("--benchmark", type=Path, help="save a 60-second preview FPS report")
     for name in ("run", "capture", "resources"):
         c = cs.add_parser(name)
         c.add_argument("--port", required=True)
@@ -180,7 +185,11 @@ def main(argv=None):
                 },
             )
     elif a.command == "camera":
-        if a.action == "capture":
+        if a.action == "view":
+            from tinysr.camera.viewer import launch
+
+            launch(a.port, photos=a.photos, device=a.device, benchmark=a.benchmark)
+        elif a.action == "capture":
             from tinysr.camera.capture import capture
 
             capture(a.port, a.output)

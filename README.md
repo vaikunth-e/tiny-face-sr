@@ -53,9 +53,16 @@ The broader [quality screen](docs/quality_screen.md) compares HAT-L, standard/sh
 
 ## 2. Run the camera pipeline
 
-Use the OpenMV 4.5.9 compatibility baseline. Close other software holding the serial port. Obtain the actual camera port locally; replace `CAMERA_PORT` below. No port is hardcoded into host source.
+Use the OpenMV 4.5.9 compatibility baseline. Close other software holding the serial port. Obtain the actual camera port locally and replace `CAMERA_PORT` below.
 
-The camera must already contain the exact C16 INT8 model. Copy `models/baselines/c16/residual_int8.tflite` to `/tinysr_rt1062/c16/residual_int8.tflite` on the camera filesystem, or supply its current on-device filename with `--model-path`. The program verifies its hash. It does not update firmware or overwrite `main.py`/`boot.py`.
+```powershell
+# open live video, save QVGA photos and upscale saved photos on the desktop
+.venv/Scripts/python.exe -m tinysr camera view --port CAMERA_PORT
+```
+
+The [camera viewer guide](docs/camera_viewer.md) covers capture, photo review, face selection, 4× upscaling, the Python API and the preview benchmark.
+
+For on-camera C16, copy `models/baselines/c16/residual_int8.tflite` to `/tinysr_rt1062/c16/residual_int8.tflite` on the camera filesystem, or supply its current on-device filename with `--model-path`. The program verifies its hash. It does not update firmware or overwrite `main.py`/`boot.py`.
 
 ```powershell
 # use a manual source-coordinate ROI as the integration control

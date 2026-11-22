@@ -1,0 +1,118 @@
+"""Exercise shared camera acquisition, saved photos and preview accounting"""
+
+from io import BytesIO
+import struct
+
+import pytest
+from PIL import Image, ImageChops
+
+from tinysr.camera import capture
+from tinysr.camera.photos import upscale_photo
+from tinysr.camera.usbdbg import CMD, OpenMV
+from tinysr.camera.viewer import PreviewBenchmark
+
+
+def jpeg(size=(320, 240)):
+    buffer = BytesIO()
+    Image.new("RGB", size, "steelblue").save(buffer, format="JPEG")
+    return buffer.getvalue()
+
+
+def test_stream_and_still_share_exact_jpeg(monkeypatch, tmp_path):
+    frames = [None, jpeg(), jpeg()]
+    closed = []
+
+    class Camera:
+        def __init__(self, port):
+            assert port == "fake"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            closed.append(True)
+
+        def start(self, script):
+            assert "sensor.QVGA" in script
+            assert "sleep_ms" not in script
+
+        def wait_token(self, token, timeout):
+            assert token == capture.READY
+
+        def get_jpeg(self, expected, *, timeout):
+            assert expected == (320, 240) and timeout > 0
+            return frames.pop(0)
+
+    monkeypatch.setattr(capture, "OpenMV", Camera)
+    output = tmp_path / "photos/saved.jpg"
+    with capture.CameraStream("fake") as live:
+        frame = live.read()
+        assert frame.number == 1
+        assert frame.image().size == (320, 240)
+        assert frame.save(output) == output
+        with pytest.raises(FileExistsError):
+            frame.save(output)
+    assert closed == [True] and output.read_bytes() == frame.jpeg
+    assert capture.capture("fake", tmp_path / "cli.jpg").read_bytes() == frame.jpeg
+    assert closed == [True, True]
+
+
+def test_failed_camera_start_closes_session(monkeypatch):
+    closed = []
+
+    class Camera:
+        def __init__(self, port):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            closed.append(True)
+
+        def start(self, script):
+            raise OSError("camera unplugged")
+
+    monkeypatch.setattr(capture, "OpenMV", Camera)
+    with pytest.raises(OSError, match="unplugged"), capture.CameraStream("fake"):
+        pytest.fail("camera failed to open")
+    assert closed == [True]
+
+
+def test_framebuffer_rejects_wrong_image_dimensions(monkeypatch):
+    image = jpeg((160, 120))
+    reply = iter([struct.pack("<III", 320, 240, len(image)), image])
+    calls = []
+    camera = object.__new__(OpenMV)
+    monkeypatch.setattr(camera, "cmd", lambda *args: calls.append(args))
+    monkeypatch.setattr(camera, "read", lambda *args, **kwargs: next(reply))
+    with pytest.raises(RuntimeError, match="framebuffer header"):
+        camera.get_jpeg(expected=(320, 240), timeout=0.5)
+    assert calls == [(CMD["frame_size"], 12), (CMD["frame_dump"], len(image))]
+
+
+def test_benchmark_counts_displayed_not_received_frames():
+    benchmark = PreviewBenchmark()
+    for index in range(1200):
+        assert benchmark.record(index / 20, index * 2 + 1) is None
+    report = benchmark.record(60, 2401)
+    assert report["displayed_fps"] == 20.0
+    assert report["received_fps"] == 40.0
+    assert report["max_display_gap_ms"] == 50.0
+    assert not report["above_20_displayed_fps"]
+
+
+def test_photo_upscale_uses_real_c16_and_retains_exterior():
+    pytest.importorskip("torch")
+    source = Image.new("RGB", (320, 240), (118, 140, 88))
+    source.paste((235, 31, 142), (120, 55, 130, 70))
+    roi = (110, 50, 32, 32)
+    baseline = upscale_photo(source)
+    enhanced = upscale_photo(source, roi, device="cpu")
+    assert enhanced.size == baseline.size == (1280, 960)
+    difference = ImageChops.difference(enhanced, baseline).getbbox()
+    assert difference is not None
+    assert 440 <= difference[0] < difference[2] <= 568
+    assert 200 <= difference[1] < difference[3] <= 328
+    with pytest.raises(ValueError, match="320×240"):
+        upscale_photo(baseline)
