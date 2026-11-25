@@ -4,11 +4,13 @@ The viewer displays OpenMV QVGA video, saves full 320×240 JPEGs, and enlarges s
 
 ## Connect and take photos
 
-With the repository environment installed with the `camera` extra, close OpenMV IDE and run from the repository root in PowerShell. Replace `CAMERA_PORT` with the port shown by the operating system. Omit `--port` to enter it in the window or open an already saved image.
+With the repository environment installed with the `camera` extra, close OpenMV IDE and run from the repository root in PowerShell.
 
 ```powershell
-.venv/Scripts/python.exe -m tinysr camera view --port CAMERA_PORT
+.venv/Scripts/python.exe -m tinysr camera view
 ```
+
+Click **Connect**. If the port field is empty and Windows identifies one OpenMV serial port, the viewer selects it and connects. Otherwise select the camera port from the drop-down or type it in. **Refresh** updates the list after plugging in the camera. You can also pass `--port CAMERA_PORT` to connect at startup. The viewer reports when it is opening the port, waiting for the first frame, or receiving frames. If a connection fails, the dialog shows the stage and the underlying error. Close the dialog before retrying.
 
 Tkinter is part of the standard Windows Python installer and may be a separate system package on Linux. The preview, capture and bicubic mode use the base image dependencies and camera connection. The C16 action additionally uses the existing PyTorch environment and bundled C16 checkpoint; `--device auto` selects CUDA when available and otherwise CPU.
 

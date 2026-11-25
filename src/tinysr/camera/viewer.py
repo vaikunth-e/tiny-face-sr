@@ -13,6 +13,31 @@ from .capture import CameraStream, QVGA
 from .photos import upscale_photo
 
 
+def discover_ports():
+    """List serial ports without opening them and identify OpenMV candidates"""
+    try:
+        from serial.tools.list_ports import comports
+    except ImportError as error:
+        raise RuntimeError(
+            'Install the camera extra with python -m pip install -e ".[camera]"'
+        ) from error
+
+    ports = sorted(comports(), key=lambda port: port.device)
+    # include the current RT1062 ID and the legacy ID used by older firmware
+    openmv = {
+        port.device
+        for port in ports
+        if (port.vid, port.pid) in {(0x37C5, 0x1060), (0x1209, 0xABD1)}
+        or "openmv"
+        in " ".join(
+            value
+            for value in (port.manufacturer, port.product, port.description)
+            if value
+        ).lower()
+    }
+    return tuple(port.device for port in ports), openmv
+
+
 class Preview:
     """Give the GUI the latest frame while one worker owns the USB port"""
 
@@ -20,19 +45,23 @@ class Preview:
         self.stop = Event()
         self.latest = None
         self.error = None
+        self.phase = f"Opening {port} and starting the camera"
         self.thread = Thread(target=self._receive, args=(port,), daemon=True)
         self.thread.start()
 
     def _receive(self, port):
         try:
             with CameraStream(port) as camera:
+                self.phase = f"Waiting for a QVGA JPEG on {port}"
                 while not self.stop.is_set():
                     frame = camera.read()
                     # publish one complete frame; never queue stale previews
                     self.latest = (frame, frame.image())
+                    if frame.number == 1:
+                        self.phase = f"Receiving frames on {port}"
         except Exception as error:
             if not self.stop.is_set():
-                self.error = str(error)
+                self.error = f"{self.phase}\n{error}"
 
 
 class FrameRate:
@@ -105,7 +134,8 @@ def launch(
     port_value = tk.StringVar(value=port or "")
     status = tk.StringVar(value="Connect an OpenMV camera or open a photo")
     ttk.Label(bar, text="Port").pack(side="left")
-    ttk.Entry(bar, textvariable=port_value, width=10).pack(side="left", padx=6)
+    port_picker = ttk.Combobox(bar, textvariable=port_value, width=10)
+    port_picker.pack(side="left", padx=6)
     canvas = tk.Canvas(
         root, background="#161d28", highlightthickness=0, cursor="crosshair"
     )
@@ -127,6 +157,7 @@ def launch(
     busy = False
     closing = False
     latest_photo = None
+    last_phase = None
 
     def draw(image):
         nonlocal rendered, layout
@@ -167,18 +198,42 @@ def launch(
         elif mode == "photo":
             canvas.delete("all")
 
+    def refresh_ports():
+        try:
+            ports, candidates = discover_ports()
+        except (OSError, RuntimeError) as error:
+            messagebox.showerror("Serial port scan failed", str(error), parent=root)
+            return
+        port_picker.configure(values=ports)
+        if port_value.get().strip() in ports:
+            status.set("Choose a port and click Connect")
+        elif len(candidates) == 1:
+            selected = next(iter(candidates))
+            port_value.set(selected)
+            status.set(f"Detected OpenMV on {selected}")
+        elif ports:
+            status.set("Select the camera port from the list")
+        else:
+            status.set("No serial ports found. Connect the camera and click Refresh.")
+
     def connect():
-        nonlocal preview
+        nonlocal preview, last_phase
         if preview:
             preview.stop.set()
             status.set("Disconnecting camera")
-        elif port_value.get().strip() and not closing:
-            preview = Preview(port_value.get().strip())
-            connect_button.configure(text="Disconnect")
-            show("live")
-            status.set("Connecting to OpenMV")
-        else:
-            status.set("Enter the camera port, for example COM3")
+            return
+        if closing:
+            return
+        if not port_value.get().strip():
+            refresh_ports()
+        selected = port_value.get().strip()
+        if not selected:
+            return
+        preview = Preview(selected)
+        last_phase = None
+        connect_button.configure(text="Disconnect")
+        show("live")
+        status.set(preview.phase)
 
     def choose_photo(path):
         nonlocal source, enhanced, selection, anchor
@@ -287,17 +342,32 @@ def launch(
                 messagebox.showerror("Save failed", str(error), parent=root)
 
     def poll():
-        nonlocal preview, shown_frame, busy, enhanced, benchmark
+        nonlocal preview, shown_frame, busy, enhanced, benchmark, last_phase
         if preview and not preview.thread.is_alive():
-            status.set(preview.error or "Camera disconnected")
+            connection_error = preview.error
+            status.set(
+                "Camera connection failed"
+                if connection_error
+                else "Camera disconnected"
+            )
             preview = shown_frame = None
             connect_button.configure(text="Connect")
             if mode == "live":
                 canvas.delete("all")
+            if connection_error and not closing:
+                messagebox.showerror(
+                    "Camera connection failed",
+                    connection_error
+                    + "\n\nClose OpenMV IDE, verify the port, and click Connect to retry.",
+                    parent=root,
+                )
         if closing and preview is None:
             root.destroy()
             return
         if preview and mode == "live" and not preview.stop.is_set():
+            if preview.phase != last_phase:
+                status.set(preview.phase)
+                last_phase = preview.phase
             item = preview.latest
             if item is not None and item[0] is not shown_frame:
                 shown_frame, image = item
@@ -348,6 +418,10 @@ def launch(
 
     connect_button = ttk.Button(bar, text="Connect", command=connect)
     connect_button.pack(side="left")
+    ttk.Button(bar, text="Refresh", command=refresh_ports).pack(
+        side="left", padx=(6, 0)
+    )
+    port_picker.bind("<Return>", lambda _: connect())
     for label, action in (
         ("Live", lambda: show("live")),
         ("Take photo", take),

@@ -2,11 +2,13 @@
 
 from io import BytesIO
 import struct
+import sys
+from types import ModuleType, SimpleNamespace
 
 import pytest
 from PIL import Image, ImageChops
 
-from tinysr.camera import capture
+from tinysr.camera import capture, viewer
 from tinysr.camera.photos import upscale_photo
 from tinysr.camera.usbdbg import CMD, OpenMV
 from tinysr.camera.viewer import PreviewBenchmark
@@ -16,6 +18,53 @@ def jpeg(size=(320, 240)):
     buffer = BytesIO()
     Image.new("RGB", size, "steelblue").save(buffer, format="JPEG")
     return buffer.getvalue()
+
+
+def test_list_serial_ports_identifies_new_and_legacy_openmv(monkeypatch):
+    def port(device, vid=None, pid=None, description=None):
+        return SimpleNamespace(
+            device=device,
+            vid=vid,
+            pid=pid,
+            description=description,
+            product=None,
+            manufacturer=None,
+        )
+
+    list_ports = ModuleType("serial.tools.list_ports")
+    ports = [
+        port("COM2", description="Bluetooth"),
+        port("COM5", 0x1209, 0xABD1),
+        port("COM6", 0x37C5, 0x1060),
+        port("COM7", description="OpenMV Cam"),
+    ]
+    list_ports.comports = lambda: ports
+    monkeypatch.setitem(sys.modules, "serial.tools.list_ports", list_ports)
+    assert viewer.discover_ports() == (
+        ("COM2", "COM5", "COM6", "COM7"),
+        {"COM5", "COM6", "COM7"},
+    )
+
+
+def test_preview_worker_reports_first_frame_failure(monkeypatch):
+    class Camera:
+        def __init__(self, port):
+            assert port == "COM6"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def read(self):
+            raise TimeoutError("No QVGA JPEG received")
+
+    monkeypatch.setattr(viewer, "CameraStream", Camera)
+    preview = viewer.Preview("COM6")
+    preview.thread.join(1)
+    assert not preview.thread.is_alive()
+    assert preview.error == "Waiting for a QVGA JPEG on COM6\nNo QVGA JPEG received"
 
 
 def test_stream_and_still_share_exact_jpeg(monkeypatch, tmp_path):
