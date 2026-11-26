@@ -62,6 +62,9 @@ Use the OpenMV 4.5.9 compatibility baseline. Close other software holding the se
 
 The [camera viewer guide](docs/camera_viewer.md) covers capture, photo review, face selection, 4× upscaling, the Python API and the preview benchmark.
 
+For saved-photo face detection, crop inspection and aligned C16 comparison, follow [face_crops.md](docs/face_crops.md). Install the optional `faces` extra and explicitly fetch the detector before using Detect faces. This is a desktop workflow; device-side detector deployment remains separate.
+
+
 For on-camera C16, copy `models/baselines/c16/residual_int8.tflite` to `/tinysr_rt1062/c16/residual_int8.tflite` on the camera filesystem, or supply its current on-device filename with `--model-path`. The program verifies its hash. It does not update firmware or overwrite `main.py`/`boot.py`.
 
 ```powershell

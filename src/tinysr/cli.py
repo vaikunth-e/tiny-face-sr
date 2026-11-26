@@ -26,6 +26,9 @@ def main(argv=None):
     cs = camera.add_subparsers(dest="action", required=True)
     viewer = cs.add_parser("view", help="preview, capture and upscale photos")
     viewer.add_argument("--port", help="camera port to open at startup")
+    viewer.add_argument("--face-model", type=Path, default=Path("work/face_models/yunet.onnx"))
+    face_fetch = cs.add_parser("fetch-detector", help="download the pinned YuNet model")
+    face_fetch.add_argument("--output", type=Path, default=Path("work/face_models/yunet.onnx"))
     viewer.add_argument("--photos", type=Path, default=Path("work/camera_photos"))
     viewer.add_argument("--device", default="auto", help="C16 device: auto, cuda or cpu")
     viewer.add_argument("--benchmark", type=Path, help="save a 60-second preview FPS report")
@@ -188,7 +191,11 @@ def main(argv=None):
         if a.action == "view":
             from tinysr.camera.viewer import launch
 
-            launch(a.port, photos=a.photos, device=a.device, benchmark=a.benchmark)
+            launch(a.port, photos=a.photos, device=a.device, benchmark=a.benchmark, face_model=a.face_model)
+        elif a.action == "fetch-detector":
+            from tinysr.camera.faces import fetch_detector
+
+            print("Verified face detector:", fetch_detector(a.output))
         elif a.action == "capture":
             from tinysr.camera.capture import capture
 

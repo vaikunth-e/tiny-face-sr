@@ -10,7 +10,9 @@ from time import monotonic
 from PIL import Image
 
 from .capture import CameraStream, QVGA
-from .photos import upscale_photo
+from .photos import upscale_photo, upscale_aligned_photo
+from .faces import DEFAULT_MODEL, detect_faces
+from .alignment import crop_from_face, crop_from_rectangle
 
 
 def discover_ports():
@@ -114,7 +116,8 @@ class PreviewBenchmark:
 
 
 def launch(
-    port=None, *, photos=Path("work/camera_photos"), device="auto", benchmark=None
+    port=None, *, photos=Path("work/camera_photos"), device="auto", benchmark=None,
+    face_model=DEFAULT_MODEL
 ):
     """Run the viewer on the Tk main thread; load PyTorch only for C16"""
     import tkinter as tk
@@ -126,7 +129,7 @@ def launch(
         raise FileExistsError("Choose a new benchmark report path")
     root = tk.Tk()
     root.title("TinySR Camera")
-    root.minsize(720, 565)
+    root.minsize(820, 600)
     root.columnconfigure(0, weight=1)
     root.rowconfigure(1, weight=1)
     bar = ttk.Frame(root, padding=8)
@@ -142,7 +145,11 @@ def launch(
     canvas.grid(row=1, column=0, sticky="nsew", padx=8)
     footer = ttk.Frame(root, padding=8)
     footer.grid(row=2, column=0, sticky="ew")
-    ttk.Label(root, textvariable=status, padding=(8, 0, 8, 8)).grid(row=3, sticky="w")
+    face_bar = ttk.Frame(root, padding=8)
+    face_bar.grid(row=3, column=0, sticky="ew")
+    face_choice = tk.StringVar()
+    face_picker = ttk.Combobox(face_bar, textvariable=face_choice, state="readonly", width=24)
+    ttk.Label(root, textvariable=status, padding=(8, 0, 8, 8)).grid(row=4, sticky="w")
 
     preview = None
     shown_frame = None
@@ -158,11 +165,13 @@ def launch(
     closing = False
     latest_photo = None
     last_phase = None
+    detections = ()
+    crop_plan = crop_image = None
 
     def draw(image):
         nonlocal rendered, layout
         width, height = max(1, canvas.winfo_width()), max(1, canvas.winfo_height())
-        scale = min(width / image.width, height / image.height, 2.0)
+        scale = min(width / image.width, height / image.height, 6.0 if mode == "crop" else 2.0)
         size = (max(1, round(image.width * scale)), max(1, round(image.height * scale)))
         left, top = (width - size[0]) // 2, (height - size[1]) // 2
         layout = (left, top, *size)
@@ -180,11 +189,26 @@ def launch(
                 width=2,
             )
 
+        if mode == "photo":
+            def mapped(x, y):
+                return left + x * size[0] / image.width, top + y * size[1] / image.height
+
+            for index, face in enumerate(detections, 1):
+                x, y, w, h = face.box
+                canvas.create_rectangle(*mapped(x, y), *mapped(x + w, y + h), outline="#ffb45b")
+                canvas.create_text(*mapped(x, y), text=str(index), anchor="sw", fill="#ffb45b")
+                for x, y in face.landmarks:
+                    px, py = mapped(x, y)
+                    canvas.create_oval(px - 2, py - 2, px + 2, py + 2, fill="#ffb45b", outline="")
+            if crop_plan is not None:
+                points = [value for x, y in crop_plan.corners() for value in mapped(x, y)]
+                canvas.create_polygon(*points, fill="", outline="#60eac4", width=2)
+
     def show(next_mode):
         nonlocal mode, shown_frame, rate, performance, anchor
         mode = next_mode
         anchor = None
-        image = {"photo": source, "result": enhanced}.get(mode)
+        image = {"photo": source, "result": enhanced, "crop": crop_image}.get(mode)
         if image is not None:
             draw(image)
         elif mode == "live":
@@ -236,10 +260,13 @@ def launch(
         status.set(preview.phase)
 
     def choose_photo(path):
-        nonlocal source, enhanced, selection, anchor
+        nonlocal source, enhanced, selection, anchor, detections, crop_plan, crop_image
         with Image.open(path) as image:
             source = image.convert("RGB")
-        enhanced = selection = anchor = None
+        enhanced = selection = anchor = crop_plan = crop_image = None
+        detections = ()
+        face_picker.configure(values=())
+        face_choice.set("")
         show("photo")
         status.set(f"{Path(path).name} · {source.width}×{source.height}")
 
@@ -287,8 +314,12 @@ def launch(
         return max(0, min(source.width, x)), max(0, min(source.height, y))
 
     def start_selection(event):
-        nonlocal anchor
+        nonlocal anchor, detections, crop_plan, crop_image
         if mode == "photo" and source is not None and layout and not busy:
+            detections = ()
+            crop_plan = crop_image = None
+            face_picker.configure(values=())
+            face_choice.set("")
             anchor = point(event)
 
     def resize_selection(event):
@@ -301,29 +332,88 @@ def launch(
             draw(source)
 
     def finish_selection(event):
-        nonlocal anchor
+        nonlocal anchor, crop_plan, crop_image
         resize_selection(event)
         anchor = None
+        if selection and not busy:
+            try:
+                crop_plan = crop_from_rectangle(selection)
+                crop_image = None
+                draw(source)
+                status.set("Manual square prepared; Face crop previews its 64×64 input")
+            except ValueError as error:
+                status.set(str(error))
 
-    def upscale(neural):
+    def submit(kind, function):
         nonlocal busy
-        if busy or source is None:
+        if busy:
             return
-        if neural and selection is None:
-            show("photo")
-            status.set("Drag a box around the face in the original photo")
-            return
-        image, roi = source, selection if neural else None
         busy = True
-        status.set("Upscaling selected photo")
+        face_picker.configure(state="disabled")
 
         def work():
             try:
-                result.put((upscale_photo(image, roi, device=device), None))
+                result.put((kind, function(), None))
             except Exception as error:
-                result.put((None, str(error)))
+                result.put((kind, None, str(error)))
 
         Thread(target=work, daemon=True).start()
+
+    def select_face(_=None):
+        nonlocal crop_plan, crop_image, selection
+        if busy:
+            return
+        index = face_picker.current()
+        if not 0 <= index < len(detections):
+            return
+        try:
+            crop_plan = crop_from_face(detections[index])
+            crop_image = None
+            selection = None
+            show("photo")
+            side = 2 * sum(value * value for value in crop_plan.axis) ** 0.5
+            status.set(f"Face {index + 1} selected · {side:.1f}-pixel square → 64×64 input")
+        except ValueError as error:
+            crop_plan = crop_image = None
+            messagebox.showerror("Alignment failed", str(error), parent=root)
+
+    def detect():
+        if busy or source is None:
+            return
+        image = source
+        status.set("Detecting faces in the opened photo")
+        submit("detect", lambda: detect_faces(image, face_model))
+
+    def show_crop():
+        nonlocal crop_image
+        if busy or source is None or crop_plan is None:
+            status.set("Detect and select a face, or draw a manual box first")
+            return
+        try:
+            crop_image = crop_plan.sample(source, 64)
+            show("crop")
+            status.set("Actual 64×64 CNN input · reflected border where the crop leaves the photo")
+        except Exception as error:
+            messagebox.showerror("Crop preview failed", str(error), parent=root)
+
+    def upscale(neural, aligned=False):
+        if busy or source is None:
+            return
+        if aligned:
+            if crop_plan is None:
+                status.set("Detect and select a face, or draw a manual box first")
+                return
+            image, crop = source, crop_plan
+            status.set("Upscaling the aligned face with C16")
+            submit("upscale", lambda: upscale_aligned_photo(image, crop, device=device))
+            return
+        if neural and selection is None:
+            show("photo")
+            status.set("Drag a box for native C16; use Aligned C16 for a detected face")
+            return
+        image, roi = source, selection if neural else None
+        status.set("Upscaling selected photo")
+        submit("upscale", lambda: upscale_photo(image, roi, device=device))
 
     def save_result():
         if enhanced is None or busy:
@@ -343,6 +433,7 @@ def launch(
 
     def poll():
         nonlocal preview, shown_frame, busy, enhanced, benchmark, last_phase
+        nonlocal detections, crop_plan, crop_image, selection
         if preview and not preview.thread.is_alive():
             connection_error = preview.error
             status.set(
@@ -391,18 +482,30 @@ def launch(
         else:
             fps_text.set("")
         try:
-            image, error = result.get_nowait()
+            kind, payload, error = result.get_nowait()
         except Empty:
             pass
         else:
             busy = False
+            face_picker.configure(state="readonly")
             if error:
-                messagebox.showerror("Upscale failed", error, parent=root)
-                status.set("Upscale failed")
+                messagebox.showerror("Face detection failed" if kind == "detect" else "Upscale failed", error, parent=root)
+                status.set("Face detection failed" if kind == "detect" else "Upscale failed")
+            elif kind == "detect":
+                detections = payload
+                crop_plan = crop_image = selection = None
+                face_picker.configure(values=tuple(f"Face {i} · score {face.confidence:.2f}" for i, face in enumerate(detections, 1)))
+                face_choice.set("")
+                show("photo")
+                if len(detections) == 1:
+                    face_picker.current(0)
+                    select_face()
+                else:
+                    status.set("Choose a face from the list" if detections else "No face found; draw a manual box or keep bicubic")
             else:
-                enhanced = image
+                enhanced = payload
                 show("result")
-                status.set(f"Upscaled photo · {image.width}×{image.height}")
+                status.set(f"Upscaled photo · {payload.width}×{payload.height}")
         root.after(10, poll)
 
     def close():
@@ -412,7 +515,7 @@ def launch(
             preview.stop.set()
 
     def redraw(_):
-        image = {"photo": source, "result": enhanced}.get(mode)
+        image = {"photo": source, "result": enhanced, "crop": crop_image}.get(mode)
         if image is not None:
             draw(image)
 
@@ -438,6 +541,11 @@ def launch(
         ("Save result", save_result),
     ):
         ttk.Button(footer, text=label, command=action).pack(side="left", padx=(0, 6))
+    ttk.Button(face_bar, text="Detect faces", command=detect).pack(side="left")
+    face_picker.pack(side="left", padx=6)
+    face_picker.bind("<<ComboboxSelected>>", select_face)
+    ttk.Button(face_bar, text="Face crop", command=show_crop).pack(side="left", padx=6)
+    ttk.Button(face_bar, text="Aligned C16 4×", command=lambda: upscale(True, aligned=True)).pack(side="left")
     canvas.bind("<ButtonPress-1>", start_selection)
     canvas.bind("<B1-Motion>", resize_selection)
     canvas.bind("<ButtonRelease-1>", finish_selection)
