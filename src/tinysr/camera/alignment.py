@@ -77,28 +77,31 @@ def crop_from_rectangle(roi):
     return FaceCrop((x + (w - 1) / 2, y + (h - 1) / 2), (max(w, h) / 2, 0), "manual_square")
 
 
-def compose_aligned(source, crop, predict):
+def compose_aligned(source, crop, predict, *, size=64, scale=4):
     """Warp only a learned 64-to-256 correction onto an unchanged bicubic background"""
     cv2 = cv_backend()
     if source.size != (320, 240):
         raise ValueError("Aligned camera upscaling requires a 320×240 photo")
-    canonical = crop.sample(source, 64)
+    if size < 2 or scale not in (4, 8):
+        raise ValueError("Unsupported aligned model dimensions")
+    extent = size * scale
+    canonical = crop.sample(source, size)
     residual = np.asarray(predict(canonical), dtype=np.float32)
-    if residual.shape != (256, 256, 3) or not np.isfinite(residual).all():
+    if residual.shape != (extent, extent, 3) or not np.isfinite(residual).all():
         raise ValueError("Expected a finite 256×256×3 normalized correction")
     # taper the correction before projection so the square has no hard seam
-    y, x = np.ogrid[:256, :256]
-    distance = np.minimum(np.minimum(x, 255 - x), np.minimum(y, 255 - y))
+    y, x = np.ogrid[:extent, :extent]
+    distance = np.minimum(np.minimum(x, extent - 1 - x), np.minimum(y, extent - 1 - y))
     alpha = np.clip(distance / 16, 0, 1).astype(np.float32)
-    matrix = crop.source_to_crop(256)
+    matrix = crop.source_to_crop(extent)
     # compose inverse crop mapping with the full-frame 4x pixel-center mapping
     inverse = cv2.invertAffineTransform(matrix)
-    inverse[:, :2] *= 4
-    inverse[:, 2] = inverse[:, 2] * 4 + 1.5
+    inverse[:, :2] *= scale
+    inverse[:, 2] = inverse[:, 2] * scale + (scale - 1) / 2
     correction = cv2.warpAffine(
-        residual * alpha[..., None] * 255, inverse, (1280, 960),
+        residual * alpha[..., None] * 255, inverse, (320 * scale, 240 * scale),
         flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT,
     )
-    base = np.asarray(source.convert("RGB").resize((1280, 960), Image.Resampling.BICUBIC))
+    base = np.asarray(source.convert("RGB").resize((320 * scale, 240 * scale), Image.Resampling.BICUBIC))
     output = np.clip(np.floor(base.astype(np.float32) + correction + 0.5), 0, 255).astype(np.uint8)
     return Image.fromarray(output)

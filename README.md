@@ -190,3 +190,5 @@ Technical findings live in `docs/history/`. Keep working notes, captures, checkp
 | `tests/`, `docs/` | Behavioral regressions and technical documentation |
 
 The camera sources live inside the package so editable installs and built distributions assemble the same maintained files. Generated launch programs are local output, not a second implementation to edit.
+
+For desktop 8× face reconstruction training, resumable Unity jobs and local checkpoint review, see [face_training.md](docs/face_training.md). This first stage trains an EDSR-style model with RGB L1; it does not deploy a new camera model.

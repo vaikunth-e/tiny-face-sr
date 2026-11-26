@@ -140,7 +140,35 @@ def main(argv=None):
         command.add_argument("--results", type=Path, required=True)
         if action == "review":
             command.add_argument("--available", action="store_true")
+    face_sr = sub.add_parser("face-sr", help="prepare and train the desktop 8x face model")
+    fs = face_sr.add_subparsers(dest="action", required=True)
+    fp = fs.add_parser("prepare")
+    fp.add_argument("--source", type=Path, required=True)
+    fp.add_argument("--output", type=Path, required=True)
+    fp.add_argument("--manifest", type=Path, default=Path("data/manifests/ffhq_20000.json"))
+    fr = fs.add_parser("run")
+    fr.add_argument("--data", type=Path, required=True)
+    fr.add_argument("--output", type=Path, required=True)
+    fr.add_argument("--config", type=Path, default=Path("configs/face_sr.json"))
+    fr.add_argument("--device", default="cuda")
+    fr.add_argument("--epochs-per-job", type=int, default=1)
+    fv = fs.add_parser("review")
+    fv.add_argument("--photo", type=Path, required=True)
+    fv.add_argument("--checkpoint", type=Path, required=True)
+    fv.add_argument("--output", type=Path, required=True)
+    fv.add_argument("--face", type=int)
+    fv.add_argument("--device", default="auto")
     a = p.parse_args(argv)
+    if a.command == "face-sr":
+        from tinysr.training import face_sr
+
+        if a.action == "prepare":
+            face_sr.prepare(a.source, a.output, a.manifest)
+        elif a.action == "run":
+            face_sr.run(a.data, a.output, a.config, a.device, a.epochs_per_job)
+        else:
+            face_sr.review(a.photo, a.checkpoint, a.output, a.face, a.device)
+        return 0
     if a.command == "capabilities":
         from tinysr.common.device import environment
 
