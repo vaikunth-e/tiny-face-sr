@@ -77,6 +77,15 @@ def crop_from_rectangle(roi):
     return FaceCrop((x + (w - 1) / 2, y + (h - 1) / 2), (max(w, h) / 2, 0), "manual_square")
 
 
+def pixel_aligned_crop(crop):
+    """Keep estimated center/side while snapping an unrotated square to pixel edges"""
+    side = max(2, int(np.floor(2 * np.hypot(*crop.axis) + 0.5)))
+    # integer boundaries require an integer or half-integer pixel-center midpoint
+    left, top = np.floor(np.asarray(crop.center) - (side - 1) / 2 + 0.5).astype(int)
+    return FaceCrop((float(left + (side - 1) / 2), float(top + (side - 1) / 2)),
+                    (side / 2, 0.0), "pixel_square")
+
+
 def compose_aligned(source, crop, predict, *, size=64, scale=4):
     """Warp only a learned 64-to-256 correction onto an unchanged bicubic background"""
     cv2 = cv_backend()

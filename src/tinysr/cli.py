@@ -165,6 +165,7 @@ def main(argv=None):
     fo.add_argument("--count", type=int, default=6)
     fo.add_argument("--device", default="auto")
     fo.add_argument("--detector", type=Path, default=Path("work/face_models/yunet.onnx"))
+    fo.add_argument("--crop-comparison", action="store_true", help="compare landmark and pixel-aligned crop geometry")
     a = p.parse_args(argv)
     if a.command == "face-sr":
         from tinysr.training import face_sr
@@ -172,7 +173,7 @@ def main(argv=None):
         if a.action == "offline":
             from tinysr.evaluation.offline_faces import run
 
-            run(a.data, a.checkpoint, a.output, a.count, a.device, a.detector)
+            run(a.data, a.checkpoint, a.output, a.count, a.device, a.detector, a.crop_comparison)
         elif a.action == "prepare":
             face_sr.prepare(a.source, a.output, a.manifest)
         elif a.action == "run":
