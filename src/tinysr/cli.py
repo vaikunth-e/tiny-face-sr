@@ -158,11 +158,22 @@ def main(argv=None):
     fv.add_argument("--output", type=Path, required=True)
     fv.add_argument("--face", type=int)
     fv.add_argument("--device", default="auto")
+    fo = fs.add_parser("offline", help="compare clean FFHQ inputs through the desktop face pipeline")
+    fo.add_argument("--data", type=Path, required=True)
+    fo.add_argument("--checkpoint", type=Path, required=True)
+    fo.add_argument("--output", type=Path, required=True)
+    fo.add_argument("--count", type=int, default=6)
+    fo.add_argument("--device", default="auto")
+    fo.add_argument("--detector", type=Path, default=Path("work/face_models/yunet.onnx"))
     a = p.parse_args(argv)
     if a.command == "face-sr":
         from tinysr.training import face_sr
 
-        if a.action == "prepare":
+        if a.action == "offline":
+            from tinysr.evaluation.offline_faces import run
+
+            run(a.data, a.checkpoint, a.output, a.count, a.device, a.detector)
+        elif a.action == "prepare":
             face_sr.prepare(a.source, a.output, a.manifest)
         elif a.action == "run":
             face_sr.run(a.data, a.output, a.config, a.device, a.epochs_per_job)

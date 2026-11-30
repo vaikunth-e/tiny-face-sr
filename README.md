@@ -192,3 +192,7 @@ Technical findings live in `docs/history/`. Keep working notes, captures, checkp
 The camera sources live inside the package so editable installs and built distributions assemble the same maintained files. Generated launch programs are local output, not a second implementation to edit.
 
 For desktop 8× face reconstruction training, resumable Unity jobs and local checkpoint review, see [face_training.md](docs/face_training.md). This first stage trains an EDSR-style model with RGB L1; it does not deploy a new camera model.
+
+## Offline face-pipeline comparison
+
+Use `python -m tinysr face-sr offline` to compare clean held-out FFHQ images directly and through desktop face detection, alignment and placement. See [offline face review](docs/offline_face_review.md) for setup, exact panel order, synthetic-reference geometry and sharing boundaries.
