@@ -196,3 +196,7 @@ For desktop 8× face reconstruction training, resumable Unity jobs and local che
 ## Offline face-pipeline comparison
 
 Use `python -m tinysr face-sr offline` to compare clean held-out FFHQ images directly and through desktop face detection, alignment and placement. See [offline face review](docs/offline_face_review.md) for setup, exact panel order, synthetic-reference geometry and sharing boundaries.
+
+## Controlled photograph reconstruction
+
+The viewer's **Compare reconstruction** button compares bicubic and the trained 8× FaceSR model against original photograph pixels after deliberate reduction. Open a photo, detect/select a face or draw a box, choose the completed `best.pt` when asked, and confirm the displayed dimensions. Individual images remain under ignored `work/reconstruction`; only `metrics_only.zip` is intended for sharing. See [the reconstruction guide](docs/reconstruction.md) for crop rules, the reusable API, batch processing, and interpretation limits.

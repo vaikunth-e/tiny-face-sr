@@ -7,7 +7,7 @@ from queue import Empty, SimpleQueue
 from threading import Event, Thread
 from time import monotonic
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 from .capture import CameraStream, QVGA
 from .photos import upscale_photo, upscale_aligned_photo
@@ -167,6 +167,7 @@ def launch(
     last_phase = None
     detections = ()
     crop_plan = crop_image = None
+    checkpoint = None
 
     def draw(image):
         nonlocal rendered, layout
@@ -262,7 +263,7 @@ def launch(
     def choose_photo(path):
         nonlocal source, enhanced, selection, anchor, detections, crop_plan, crop_image
         with Image.open(path) as image:
-            source = image.convert("RGB")
+            source = ImageOps.exif_transpose(image).convert("RGB")
         enhanced = selection = anchor = crop_plan = crop_image = None
         detections = ()
         face_picker.configure(values=())
@@ -415,6 +416,59 @@ def launch(
         status.set("Upscaling selected photo")
         submit("upscale", lambda: upscale_photo(image, roi, device=device))
 
+    def choose_checkpoint():
+        nonlocal checkpoint
+        if busy:
+            return
+        path = filedialog.askopenfilename(
+            parent=root, title="Choose the completed FaceSR best.pt checkpoint",
+            initialdir="work", filetypes=[("PyTorch checkpoint", "*.pt")],
+        )
+        if path:
+            checkpoint = Path(path)
+            status.set(f"Reconstruction checkpoint: {checkpoint.name}")
+
+    def compare_reconstruction():
+        if busy:
+            return
+        if source is None or crop_plan is None:
+            status.set("Open a photo, then detect/select a face or draw a box")
+            return
+        if checkpoint is None:
+            choose_checkpoint()
+        if checkpoint is None:
+            return
+        from tinysr.evaluation.reconstruction import reference_crop, save_comparison, export_metrics
+        from tinysr.models.face_inference import load_predictor
+
+        image, crop, weights = source, crop_plan, checkpoint
+        try:
+            reference, _ = reference_crop(image, crop)
+        except ValueError as error:
+            messagebox.showerror("Invalid reference crop", str(error), parent=root)
+            return
+        # confirm the destructive reduction explicitly, while preserving the original photo
+        if not messagebox.askokcancel(
+            "Controlled 8x reconstruction",
+            f"Take an unrotated {reference.width}x{reference.height} crop and reduce it to "
+            f"{reference.width // 8}x{reference.height // 8}. Compare bicubic and FaceSR against "
+            "the original crop. Save private results under work/reconstruction. "
+            "This is desktop processing; the original photo is preserved.", parent=root,
+        ):
+            return
+        status.set("Loading FaceSR and reconstructing the deliberately reduced crop")
+
+        def process():
+            predict, identity = load_predictor(weights, device)
+            number = 1
+            while (directory := Path("work/reconstruction") / f"review_{number:04}").exists():
+                number += 1
+            sheet, metrics = save_comparison(directory / "local_only" / "sample_001", image, crop, predict, identity)
+            export_metrics(directory, [{"sample": "sample_001", **metrics}])
+            return sheet, directory
+
+        submit("reconstruction", process)
+
     def save_result():
         if enhanced is None or busy:
             return
@@ -502,6 +556,10 @@ def launch(
                     select_face()
                 else:
                     status.set("Choose a face from the list" if detections else "No face found; draw a manual box or keep bicubic")
+            elif kind == "reconstruction":
+                enhanced, directory = payload
+                show("result")
+                status.set(f"Desktop reconstruction comparison saved: {directory} (individual PNGs in local_only)")
             else:
                 enhanced = payload
                 show("result")
@@ -546,6 +604,8 @@ def launch(
     face_picker.bind("<<ComboboxSelected>>", select_face)
     ttk.Button(face_bar, text="Face crop", command=show_crop).pack(side="left", padx=6)
     ttk.Button(face_bar, text="Aligned C16 4×", command=lambda: upscale(True, aligned=True)).pack(side="left")
+    ttk.Button(face_bar, text="8x checkpoint", command=choose_checkpoint).pack(side="left", padx=6)
+    ttk.Button(face_bar, text="Compare reconstruction", command=compare_reconstruction).pack(side="left")
     canvas.bind("<ButtonPress-1>", start_selection)
     canvas.bind("<B1-Motion>", resize_selection)
     canvas.bind("<ButtonRelease-1>", finish_selection)

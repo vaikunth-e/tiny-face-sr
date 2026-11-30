@@ -166,11 +166,23 @@ def main(argv=None):
     fo.add_argument("--device", default="auto")
     fo.add_argument("--detector", type=Path, default=Path("work/face_models/yunet.onnx"))
     fo.add_argument("--crop-comparison", action="store_true", help="compare landmark and pixel-aligned crop geometry")
+    fc = fs.add_parser("reconstruct", help="compare deliberately reduced photo crops against original pixels")
+    fc.add_argument("--photos", type=Path, nargs="+", required=True)
+    fc.add_argument("--checkpoint", type=Path, required=True)
+    fc.add_argument("--output", type=Path, required=True)
+    fc.add_argument("--device", default="auto")
+    fc.add_argument("--detector", type=Path, default=Path("work/face_models/yunet.onnx"))
+    fc.add_argument("--roi", type=int, nargs=4, metavar=("X", "Y", "WIDTH", "HEIGHT"))
     a = p.parse_args(argv)
     if a.command == "face-sr":
         from tinysr.training import face_sr
 
-        if a.action == "offline":
+        if a.action == "reconstruct":
+            from tinysr.evaluation.reconstruction import run
+
+            report = run(a.photos, a.checkpoint, a.output, a.device, a.detector, a.roi)
+            return 0 if report["status"] == "complete" else 1
+        elif a.action == "offline":
             from tinysr.evaluation.offline_faces import run
 
             run(a.data, a.checkpoint, a.output, a.count, a.device, a.detector, a.crop_comparison)

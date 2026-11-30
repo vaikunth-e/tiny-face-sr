@@ -11,6 +11,8 @@ from tinysr.camera.alignment import crop_from_face, compose_aligned, pixel_align
 from tinysr.camera.faces import detect_faces, DEFAULT_MODEL
 from tinysr.common.io import sha256
 
+from tinysr.models.face_inference import load_predictor, reconstruct
+
 POSITIONS = {"center": (96, 56), "offset": (24, 80)}
 
 
@@ -53,42 +55,6 @@ def sheet(images, labels):
         result.paste(image, (index * width, 32))
         draw.text((index * width + 8, 8), label, fill="black")
     return result
-
-
-def load_predictor(checkpoint, device):
-    """Load the existing FaceSR architecture once for all inference calls"""
-    import torch
-    from tinysr.common.device import select_device
-    from tinysr.models.face_sr import FaceSR
-
-    saved = torch.load(checkpoint, map_location="cpu", weights_only=True)
-    cfg = saved["model_config"]
-    if cfg["input_size"] != 128:
-        raise ValueError("This comparison requires a 128-to-1024 FaceSR checkpoint")
-    selected = select_device(device)
-    model = FaceSR(cfg["channels"], cfg["blocks"]).to(selected).eval()
-    model.load_state_dict(saved["model_state"], strict=True)
-
-    def predict(canonical):
-        # the compositor consumes normalized correction, not a complete RGB image
-        low = torch.from_numpy(np.asarray(canonical).transpose(2, 0, 1).copy()).float()[None].to(selected) / 255
-        base_image = canonical.resize((1024, 1024), Image.Resampling.BICUBIC)
-        base = torch.from_numpy(np.asarray(base_image).transpose(2, 0, 1).copy()).float()[None].to(selected) / 255
-        with torch.inference_mode():
-            residual = model(low, base) - base
-        return residual[0].permute(1, 2, 0).cpu().numpy()
-
-    return predict, {"checkpoint_sha256": sha256(checkpoint), "checkpoint_epoch": saved.get("epoch"),
-                     "channels": cfg["channels"], "blocks": cfg["blocks"]}
-
-
-def reconstruct(low, predict):
-    """Render the direct network result using the same residual units as composition"""
-    base = np.asarray(low.resize((1024, 1024), Image.Resampling.BICUBIC), dtype=np.float32)
-    residual = np.asarray(predict(low), dtype=np.float32)
-    if residual.shape != base.shape or not np.isfinite(residual).all():
-        raise ValueError("Invalid model correction")
-    return Image.fromarray(np.clip(np.floor(base + residual * 255 + 0.5), 0, 255).astype(np.uint8))
 
 
 def select_rows(data, count):
