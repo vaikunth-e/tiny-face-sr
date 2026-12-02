@@ -20,7 +20,7 @@ def test_reference_uses_exact_pixels():
     ref, box = review.reference_crop(source, crop_from_rectangle((20, 24, 139, 139)))
     assert box == (21, 25, 157, 161)
     assert np.array_equal(np.asarray(ref), array[25:161, 21:157])
-    images, metrics, _ = review.compare(source, crop_from_rectangle((20, 24, 139, 139)), zero)
+    images, metrics, _ = review.compare(source, crop_from_rectangle((20, 24, 139, 139)), zero, reduction=8)
     assert images['input'].size == (17, 17)
     assert images['model'].tobytes() == images['bicubic'].tobytes()
     assert metrics['model'] == metrics['bicubic']
@@ -81,3 +81,30 @@ def test_real_model_variable_shapes(tmp_path):
         assert output.size == (side * 8, side * 8)
         assert output.tobytes() == low.resize(output.size, Image.Resampling.BICUBIC).tobytes()
     assert identity['checkpoint_epoch'] == 1
+
+
+@pytest.mark.parametrize("reduction,count", [(1.25,205),(1.5,171),(2,128),(3,85),(4,64),(8,32)])
+def test_reduction_levels_use_matching_inputs_and_outputs(reduction, count):
+    source = Image.fromarray(np.random.default_rng(3).integers(0, 256, (256, 256, 3), dtype=np.uint8))
+    seen = []
+    def predict(low):
+        seen.append(low.copy())
+        return zero(low)
+    images, metrics, _ = review.compare(source, crop_from_rectangle((0,0,256,256)), predict, reduction=reduction)
+    assert seen[0].size == images['input'].size == (count,count)
+    assert seen[0].tobytes() == source.resize((count,count), Image.Resampling.BICUBIC).tobytes()
+    assert images['model'].size == images['bicubic'].size == source.size
+    expected = seen[0].resize((count*8,count*8), Image.Resampling.BICUBIC)
+    if expected.size != source.size:
+        expected = expected.resize(source.size, Image.Resampling.LANCZOS)
+    assert images['model'].tobytes() == expected.tobytes()
+    assert metrics['network_output_side'] == count*8
+    assert metrics['actual_reduction'] == 256/count
+
+
+def test_default_is_two_and_bad_level_fails():
+    images, metrics, _ = review.compare(Image.new('RGB',(128,128)), crop_from_rectangle((0,0,128,128)), zero)
+    assert images['input'].size == (64,64)
+    assert metrics['requested_reduction'] == 2
+    with pytest.raises(ValueError):
+        review.input_side(128, 0)

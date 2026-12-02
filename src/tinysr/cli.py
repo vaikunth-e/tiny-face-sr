@@ -172,6 +172,7 @@ def main(argv=None):
     fc.add_argument("--output", type=Path, required=True)
     fc.add_argument("--device", default="auto")
     fc.add_argument("--detector", type=Path, default=Path("work/face_models/yunet.onnx"))
+    fc.add_argument("--reduction", type=float, choices=(1.25, 1.5, 2, 3, 4, 8), default=2, help="input reduction per dimension; network remains 8x")
     fc.add_argument("--roi", type=int, nargs=4, metavar=("X", "Y", "WIDTH", "HEIGHT"))
     a = p.parse_args(argv)
     if a.command == "face-sr":
@@ -180,7 +181,7 @@ def main(argv=None):
         if a.action == "reconstruct":
             from tinysr.evaluation.reconstruction import run
 
-            report = run(a.photos, a.checkpoint, a.output, a.device, a.detector, a.roi)
+            report = run(a.photos, a.checkpoint, a.output, a.device, a.detector, a.roi, a.reduction)
             return 0 if report["status"] == "complete" else 1
         elif a.action == "offline":
             from tinysr.evaluation.offline_faces import run

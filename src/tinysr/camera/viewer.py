@@ -147,6 +147,7 @@ def launch(
     footer.grid(row=2, column=0, sticky="ew")
     face_bar = ttk.Frame(root, padding=8)
     face_bar.grid(row=3, column=0, sticky="ew")
+    reduction_value = tk.StringVar(value="2")
     face_choice = tk.StringVar()
     face_picker = ttk.Combobox(face_bar, textvariable=face_choice, state="readonly", width=24)
     ttk.Label(root, textvariable=status, padding=(8, 0, 8, 8)).grid(row=4, sticky="w")
@@ -438,10 +439,11 @@ def launch(
             choose_checkpoint()
         if checkpoint is None:
             return
-        from tinysr.evaluation.reconstruction import reference_crop, save_comparison, export_metrics
+        from tinysr.evaluation.reconstruction import reference_crop, save_comparison, export_metrics, input_side
         from tinysr.models.face_inference import load_predictor
 
         image, crop, weights = source, crop_plan, checkpoint
+        reduction = float(reduction_value.get())
         try:
             reference, _ = reference_crop(image, crop)
         except ValueError as error:
@@ -449,10 +451,11 @@ def launch(
             return
         # confirm the destructive reduction explicitly, while preserving the original photo
         if not messagebox.askokcancel(
-            "Controlled 8x reconstruction",
+            "Controlled reconstruction",
             f"Take an unrotated {reference.width}x{reference.height} crop and reduce it to "
-            f"{reference.width // 8}x{reference.height // 8}. Compare bicubic and FaceSR against "
-            "the original crop. Save private results under work/reconstruction. "
+            f"{input_side(reference.width, reduction)}x{input_side(reference.width, reduction)} "
+            f"({reduction:g}x reduction). Compare bicubic and FaceSR against "
+            "the original crop. FaceSR enlarges 8x, then is resized to the reference dimensions. Save private results under work/reconstruction. "
             "This is desktop processing; the original photo is preserved.", parent=root,
         ):
             return
@@ -463,8 +466,8 @@ def launch(
             number = 1
             while (directory := Path("work/reconstruction") / f"review_{number:04}").exists():
                 number += 1
-            sheet, metrics = save_comparison(directory / "local_only" / "sample_001", image, crop, predict, identity)
-            export_metrics(directory, [{"sample": "sample_001", **metrics}])
+            sheet, metrics = save_comparison(directory / "local_only" / "sample_001", image, crop, predict, identity, reduction=reduction)
+            export_metrics(directory, [{"sample": "sample_001", **metrics}], reduction=reduction)
             return sheet, directory
 
         submit("reconstruction", process)
@@ -605,7 +608,12 @@ def launch(
     ttk.Button(face_bar, text="Face crop", command=show_crop).pack(side="left", padx=6)
     ttk.Button(face_bar, text="Aligned C16 4×", command=lambda: upscale(True, aligned=True)).pack(side="left")
     ttk.Button(face_bar, text="8x checkpoint", command=choose_checkpoint).pack(side="left", padx=6)
-    ttk.Button(face_bar, text="Compare reconstruction", command=compare_reconstruction).pack(side="left")
+    comparison_bar = ttk.Frame(root, padding=8)
+    comparison_bar.grid(row=5, column=0, sticky="ew")
+    ttk.Label(comparison_bar, text="Input reduction (per dimension)").pack(side="left")
+    ttk.Combobox(comparison_bar, textvariable=reduction_value, values=("1.25", "1.5", "2", "3", "4", "8"),
+                 state="readonly", width=6).pack(side="left", padx=6)
+    ttk.Button(comparison_bar, text="Compare reconstruction", command=compare_reconstruction).pack(side="left")
     canvas.bind("<ButtonPress-1>", start_selection)
     canvas.bind("<B1-Motion>", resize_selection)
     canvas.bind("<ButtonRelease-1>", finish_selection)
