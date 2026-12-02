@@ -422,7 +422,7 @@ def launch(
         if busy:
             return
         path = filedialog.askopenfilename(
-            parent=root, title="Choose the completed FaceSR best.pt checkpoint",
+            parent=root, title="Choose a trained super-resolution checkpoint",
             initialdir="work", filetypes=[("PyTorch checkpoint", "*.pt")],
         )
         if path:
@@ -455,7 +455,7 @@ def launch(
             f"Take an unrotated {reference.width}x{reference.height} crop and reduce it to "
             f"{input_side(reference.width, reduction)}x{input_side(reference.width, reduction)} "
             f"({reduction:g}x reduction). Compare bicubic and FaceSR against "
-            "the original crop. FaceSR enlarges 8x, then is resized to the reference dimensions. Save private results under work/reconstruction. "
+            "the original crop. Model output is resized to the reference dimensions. Save private results under work/reconstruction. "
             "This is desktop processing; the original photo is preserved.", parent=root,
         ):
             return
@@ -471,6 +471,28 @@ def launch(
             return sheet, directory
 
         submit("reconstruction", process)
+
+    def full_output_review():
+        """Use the selected model and crop without shrinking the saved neural output"""
+        if busy:
+            return
+        if source is None or crop_plan is None:
+            status.set("Open a photo and select a face or draw a box first")
+            return
+        if checkpoint is None:
+            choose_checkpoint()
+        if checkpoint is None:
+            return
+        from tinysr.evaluation.campaign_review import selected_review
+        # capture the selection before the background operation starts
+        image, crop, weights = source, crop_plan, checkpoint
+        status.set("Preparing full-output review; the selected checkpoint determines 3x or 8x")
+        def process():
+            number = 1
+            while (directory := Path('work/campaign_reviews') / f'review_{number:04}').exists():
+                number += 1
+            return selected_review(image, crop, weights, directory, device)
+        submit('reconstruction', process)
 
     def save_result():
         if enhanced is None or busy:
@@ -607,13 +629,14 @@ def launch(
     face_picker.bind("<<ComboboxSelected>>", select_face)
     ttk.Button(face_bar, text="Face crop", command=show_crop).pack(side="left", padx=6)
     ttk.Button(face_bar, text="Aligned C16 4×", command=lambda: upscale(True, aligned=True)).pack(side="left")
-    ttk.Button(face_bar, text="8x checkpoint", command=choose_checkpoint).pack(side="left", padx=6)
+    ttk.Button(face_bar, text="SR checkpoint", command=choose_checkpoint).pack(side="left", padx=6)
     comparison_bar = ttk.Frame(root, padding=8)
     comparison_bar.grid(row=5, column=0, sticky="ew")
     ttk.Label(comparison_bar, text="Input reduction (per dimension)").pack(side="left")
     ttk.Combobox(comparison_bar, textvariable=reduction_value, values=("1.25", "1.5", "2", "3", "4", "8"),
                  state="readonly", width=6).pack(side="left", padx=6)
     ttk.Button(comparison_bar, text="Compare reconstruction", command=compare_reconstruction).pack(side="left")
+    ttk.Button(comparison_bar, text="Full output review", command=full_output_review).pack(side="left", padx=6)
     canvas.bind("<ButtonPress-1>", start_selection)
     canvas.bind("<B1-Motion>", resize_selection)
     canvas.bind("<ButtonRelease-1>", finish_selection)

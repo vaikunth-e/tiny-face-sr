@@ -1,4 +1,4 @@
-"""Desktop-first EDSR-style face reconstruction at eight times the input size"""
+"""Desktop-first residual face reconstruction at three or eight times input size"""
 
 import torch
 from torch import nn
@@ -21,16 +21,16 @@ class ResidualBlock(nn.Module):
 class FaceSR(nn.Module):
     """Learn an RGB correction with 64 features and 16 residual blocks by default"""
 
-    def __init__(self, channels=64, blocks=16):
+    def __init__(self, channels=64, blocks=16, scale=8):
         super().__init__()
-        if channels < 4 or blocks < 1:
+        if channels < 4 or blocks < 1 or scale not in (3, 8):
             raise ValueError("Invalid face network geometry")
         self.input = nn.Conv2d(3, channels, 3, padding=1)
         self.body = nn.Sequential(*(ResidualBlock(channels) for _ in range(blocks)))
         self.body_out = nn.Conv2d(channels, channels, 3, padding=1)
         stages = []
-        for _ in range(3):
-            stages.extend((nn.Conv2d(channels, channels * 4, 3, padding=1), nn.PixelShuffle(2)))
+        for factor in ([3] if scale == 3 else [2, 2, 2]):
+            stages.extend((nn.Conv2d(channels, channels * factor * factor, 3, padding=1), nn.PixelShuffle(factor)))
         self.upsample = nn.Sequential(*stages)
         self.output = nn.Conv2d(channels, 3, 3, padding=1)
         # begin exactly at bicubic, then learn corrections in normalized RGB units
@@ -42,5 +42,5 @@ class FaceSR(nn.Module):
         features = features + self.body_out(self.body(features))
         correction = self.output(self.upsample(features))
         if correction.shape != bicubic.shape:
-            raise ValueError("Bicubic dimensions do not match eight-times output")
+            raise ValueError("Bicubic dimensions do not match generator output")
         return bicubic + correction

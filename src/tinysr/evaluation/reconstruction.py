@@ -22,14 +22,16 @@ def input_side(side, reduction):
     return max(2, int(np.floor(side / reduction + 0.5)))
 
 
-def reference_crop(source, crop):
+def reference_crop(source, crop, *, multiple=8):
     """Extract original pixels without rotation, enlargement or invented borders"""
     square = pixel_aligned_crop(crop)
     side = int(square.axis[0] * 2)
     left = int(round(square.center[0] - (side - 1) / 2))
     top = int(round(square.center[1] - (side - 1) / 2))
-    # trim at most seven pixels so an exact integer 8x reconstruction is possible
-    extent = side // 8 * 8
+    if not isinstance(multiple, int) or multiple < 1:
+        raise ValueError('Crop multiple must be a positive integer')
+    # legacy comparisons retain 8-pixel alignment; full-output review needs none
+    extent = side // multiple * multiple
     left += (side - extent) // 2
     top += (side - extent) // 2
     if not 64 <= extent <= 1024:
@@ -67,7 +69,7 @@ def compare(source, crop, predict, *, reduction=2.0):
     draw = ImageDraw.Draw(sheet)
     panels = [("Reference: original pixels", reference),
               (f"{reduction:g}x reduction: {low.width}x{low.height}", low.resize(reference.size, Image.Resampling.NEAREST)),
-              ("Bicubic reconstruction", bicubic), ("FaceSR 8x, resized to reference", model)]
+              ("Bicubic reconstruction", bicubic), (f"FaceSR {getattr(predict, 'scale', 8)}x, resized to reference", model)]
     for index, (label, image) in enumerate(panels):
         x, y = index % 2 * panel, index // 2 * (panel + 32)
         draw.text((x + 3, y + 3), label, fill="black")

@@ -200,3 +200,7 @@ Use `python -m tinysr face-sr offline` to compare clean held-out FFHQ images dir
 ## Controlled photograph reconstruction
 
 The viewer's **Compare reconstruction** button compares bicubic and the trained 8× FaceSR model against original photograph pixels after deliberate reduction. Open a photo, detect/select a face or draw a box, choose the completed `best.pt` when asked, and confirm the displayed dimensions. Individual images remain under ignored `work/reconstruction`; only `metrics_only.zip` is intended for sharing. See [the reconstruction guide](docs/reconstruction.md) for crop rules, the reusable API, batch processing, and interpretation limits.
+
+## Generative training campaign
+
+The maintained `campaign` CLI defines fourteen 3×/8× candidates across residual and residual-dense CNNs, with explicit pixel, perceptual and adversarial objectives. It reuses the prepared FFHQ bundle and completed 8× checkpoint. Shared starting preparations and dependency-aware Slurm jobs preserve matched comparisons. Training jobs request five days and checkpoint/requeue at scheduler boundaries. See [generative_campaign.md](docs/generative_campaign.md) for architecture counts, objectives, stopping rules, continuation and evidence limits. The existing viewer's **Full output review** retains native 8× and 2×-reduced-then-8× output rather than resizing them back to captured dimensions.
