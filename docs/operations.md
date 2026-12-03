@@ -4,6 +4,8 @@ Run commands from the repository root. Examples below use `python` from an activ
 
 ## Viewer and camera API
 
+The **SR model** drop-down lists `.pt` files already present in tracked `models/library/`. Give selected checkpoints descriptive filenames, commit them with the code, and restart the viewer after adding files. The viewer reads that folder and does not copy or rename models.
+
 The viewer uses the most recent complete frame, rather than queuing stale previews. Its FPS display counts frames presented by the desktop application. To save a 60-second measurement, run:
 
 ```sh

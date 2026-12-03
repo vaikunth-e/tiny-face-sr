@@ -13,6 +13,7 @@ from .capture import CameraStream, QVGA
 from .photos import upscale_photo, upscale_aligned_photo
 from .faces import DEFAULT_MODEL, detect_faces
 from .alignment import crop_from_face, crop_from_rectangle
+from tinysr.models.registry import library_models
 
 
 def discover_ports():
@@ -159,7 +160,15 @@ def launch(
     face_picker = ttk.Combobox(
         face_bar, textvariable=face_choice, state="readonly", width=24
     )
-    ttk.Label(root, textvariable=status, padding=(8, 0, 8, 8)).grid(row=4, sticky="w")
+    model_bar = ttk.Frame(root, padding=8)
+    model_bar.grid(row=4, column=0, sticky="ew")
+    model_choice = tk.StringVar(value="Select a model")
+    ttk.Label(model_bar, text="SR model").pack(side="left")
+    model_picker = ttk.Combobox(
+        model_bar, textvariable=model_choice, state="readonly", width=64
+    )
+    model_picker.pack(side="left", padx=6)
+    ttk.Label(root, textvariable=status, padding=(8, 0, 8, 8)).grid(row=6, sticky="w")
 
     preview = None
     shown_frame = None
@@ -178,6 +187,7 @@ def launch(
     detections = ()
     crop_plan = crop_image = None
     checkpoint = None
+    checkpoints = []
 
     def draw(image):
         """Fit the image to the canvas while retaining source-to-display coordinates"""
@@ -387,6 +397,7 @@ def launch(
             return
         busy = True
         face_picker.configure(state="disabled")
+        model_picker.configure(state="disabled")
 
         def work():
             """Publish either the worker result or its error for the GUI to consume"""
@@ -461,20 +472,13 @@ def launch(
         status.set("Upscaling selected photo")
         submit("upscale", lambda: upscale_photo(image, roi, device=device))
 
-    def choose_checkpoint():
-        """Ask for a saved desktop model without loading it on the GUI thread"""
+    def select_model(_=None):
+        """Use the selected library file for both existing desktop review actions"""
         nonlocal checkpoint
-        if busy:
-            return
-        path = filedialog.askopenfilename(
-            parent=root,
-            title="Choose a trained super-resolution checkpoint",
-            initialdir="work",
-            filetypes=[("PyTorch checkpoint", "*.pt")],
-        )
-        if path:
-            checkpoint = Path(path)
-            status.set(f"Reconstruction checkpoint: {checkpoint.name}")
+        index = model_picker.current()
+        checkpoint = checkpoints[index] if 0 <= index < len(checkpoints) else None
+        if checkpoint is not None:
+            status.set(f"Selected SR model: {checkpoint.name}")
 
     def compare_reconstruction():
         """Confirm the chosen reduction and compare both reconstructions at original crop size"""
@@ -484,9 +488,9 @@ def launch(
             status.set("Open a photo, then detect/select a face or draw a box")
             return
         if checkpoint is None:
-            choose_checkpoint()
-        if checkpoint is None:
+            status.set("Select an SR model from the drop-down first")
             return
+        weights = checkpoint
         from tinysr.evaluation.reconstruction import (
             reference_crop,
             save_comparison,
@@ -495,7 +499,7 @@ def launch(
         )
         from tinysr.models.face_inference import load_predictor
 
-        image, crop, weights = source, crop_plan, checkpoint
+        image, crop = source, crop_plan
         reduction = float(reduction_value.get())
         try:
             reference, _ = reference_crop(image, crop)
@@ -546,13 +550,13 @@ def launch(
             status.set("Open a photo and select a face or draw a box first")
             return
         if checkpoint is None:
-            choose_checkpoint()
-        if checkpoint is None:
+            status.set("Select an SR model from the drop-down first")
             return
+        weights = checkpoint
         from tinysr.evaluation.campaign_review import selected_review
 
         # capture the selection before the background operation starts
-        image, crop, weights = source, crop_plan, checkpoint
+        image, crop = source, crop_plan
         status.set(
             "Preparing full-output review; the selected checkpoint determines 3x or 8x"
         )
@@ -643,6 +647,7 @@ def launch(
         else:
             busy = False
             face_picker.configure(state="readonly")
+            model_picker.configure(state="readonly")
             if error:
                 messagebox.showerror(
                     "Face detection failed" if kind == "detect" else "Upscale failed",
@@ -726,9 +731,7 @@ def launch(
     ttk.Button(
         face_bar, text="Aligned C16 4×", command=lambda: upscale(True, aligned=True)
     ).pack(side="left")
-    ttk.Button(face_bar, text="SR checkpoint", command=choose_checkpoint).pack(
-        side="left", padx=6
-    )
+    model_picker.bind("<<ComboboxSelected>>", select_model)
     comparison_bar = ttk.Frame(root, padding=8)
     comparison_bar.grid(row=5, column=0, sticky="ew")
     ttk.Label(comparison_bar, text="Input reduction (per dimension)").pack(side="left")
@@ -750,6 +753,10 @@ def launch(
     canvas.bind("<ButtonRelease-1>", finish_selection)
     canvas.bind("<Configure>", redraw)
     root.protocol("WM_DELETE_WINDOW", close)
+    checkpoints = library_models()
+    model_picker.configure(values=tuple(path.name for path in checkpoints))
+    if not checkpoints:
+        model_choice.set("No models in models/library/")
     root.after(10, poll)
     if port:
         root.after_idle(connect)

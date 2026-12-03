@@ -26,7 +26,7 @@ Click **Connect**. With one recognized OpenMV port, the viewer selects it automa
 
 For a face crop, click **Detect faces**, select a face if several are found, then use **Aligned C16 4×**. **Face crop** shows the actual 64×64 input sent to C16. You can draw a rectangle instead of using detection. **Original**, **Result** and **Save result** let you inspect and save the enlargement. C16 works on 320×240 photos and keeps a bicubic background outside the selected face region.
 
-To try a trained desktop 3×/8× model, choose its `.pt` file with **SR checkpoint** and click **Full output review**. This saves the full enlarged outputs and comparison sheets. **Compare reconstruction** performs a different test: it reduces the selected crop, runs the model, and resizes its output back to the original crop dimensions for comparison. The input-reduction control applies to this reconstruction test.
+Place trained desktop 3×/8× `.pt` files in `models/library/` and commit them so other checkouts receive the same models. The viewer lists those filenames in **SR model** at startup; choose one and click **Full output review**. This saves the full enlarged outputs and comparison sheets. **Compare reconstruction** performs a different test: it reduces the selected crop, runs the model, and resizes its output back to the original crop dimensions for comparison. The input-reduction control applies to this reconstruction test.
 
 ## Development and technical reference
 
