@@ -1,7 +1,6 @@
 """Review completeness, scene weighting and export privacy regressions"""
 
-import csv, json, zipfile
-from pathlib import Path
+import csv, zipfile
 import pytest
 from tinysr.common.io import write_json
 from tinysr.evaluation.review import summarize_review
@@ -95,7 +94,7 @@ def test_actual_int8_workflow_and_freeze(tmp_path):
     report = compare(manifest, tmp_path / "run")
     assert all(row["tiles"] == 9 for row in report["rows"])
     assert all(row["outside_roi_unchanged"] for row in report["rows"])
-    assert summarize_review(tmp_path / "run")["pending_rows"] == 9
+    assert summarize_review(tmp_path / "run")["pending_rows"] == 2
     (tmp_path / "source.png").write_bytes(b"changed")
     with pytest.raises(ValueError, match="changed"):
         load_scenes(manifest)

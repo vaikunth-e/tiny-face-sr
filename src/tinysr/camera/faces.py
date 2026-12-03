@@ -23,7 +23,9 @@ def cv_backend():
     try:
         import cv2
     except ImportError as error:
-        raise RuntimeError('Install face tools with python -m pip install -e ".[faces]"') from error
+        raise RuntimeError(
+            'Install face tools with python -m pip install -e ".[faces]"'
+        ) from error
     return cv2
 
 
@@ -41,7 +43,9 @@ def fetch_detector(path=DEFAULT_MODEL):
             with urllib.request.urlopen(MODEL_URL, timeout=30) as response:
                 data = response.read(MODEL_BYTES + 1)
             if len(data) != MODEL_BYTES:
-                raise ValueError("Detector download length differs from the pinned model")
+                raise ValueError(
+                    "Detector download length differs from the pinned model"
+                )
             stream.write(data)
         except BaseException:
             stream.close()
@@ -89,7 +93,9 @@ def detect_faces(source, model=DEFAULT_MODEL, *, threshold=0.8):
     rgb = np.asarray(source.convert("RGB"), dtype=np.uint8)
     height, width = rgb.shape[:2]
     # preserve native proportions instead of stretching QVGA into a square
-    detector = cv2.FaceDetectorYN.create(str(model), "", (width, height), threshold, 0.3, 5000)
+    detector = cv2.FaceDetectorYN.create(
+        str(model), "", (width, height), threshold, 0.3, 5000
+    )
     _, rows = detector.detect(rgb[:, :, ::-1].copy())
     found = []
     for row in rows if rows is not None else ():

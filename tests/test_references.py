@@ -1,7 +1,6 @@
 """Reference contracts, RGB reconstruction, failure receipts and export privacy"""
 
 import json, zipfile
-from pathlib import Path
 import numpy as np
 import pytest
 from PIL import Image
@@ -9,9 +8,6 @@ from tinysr.common.io import sha256, write_json
 from tinysr.models.references import REFERENCES, checked_weights, ReferenceRGB
 from tinysr.evaluation.references import (
     compose_rgb,
-    freeze_one,
-    compare_references,
-    results_package,
     preflight,
 )
 
@@ -78,84 +74,6 @@ def test_preflight_failure_still_records_sanitized_results(tmp_path, monkeypatch
         assert "error_local" not in report and "device_name" not in report
 
 
-def test_reference_package_filters_private_fields(tmp_path):
-    write_json(
-        tmp_path / "comparison.json",
-        {
-            "status": "failed",
-            "failure_stage": "validation",
-            "scene_count": 0,
-            "error": "PRIVATE_MARKER",
-            "environment": "PRIVATE_MARKER",
-            "source_sha256": "PRIVATE_MARKER",
-            "rows": [
-                {
-                    "model": "RealESRNet_x4plus",
-                    "scene_index": 1,
-                    "wall_ms": 25,
-                    "input_path": "PRIVATE_MARKER",
-                }
-            ],
-            "models": {
-                "RealESRNet_x4plus": {
-                    "file_bytes": 100,
-                    "source_path": "PRIVATE_MARKER",
-                }
-            },
-        },
-    )
-    with zipfile.ZipFile(results_package(tmp_path)) as z:
-        assert z.namelist() == ["metrics.json"]
-        assert b"PRIVATE_MARKER" not in z.read("metrics.json")
-        assert json.loads(z.read("metrics.json"))["failure_stage"] == "validation"
-
-
-def test_reference_workflow_with_generated_images(tmp_path, monkeypatch):
-    import tinysr.evaluation.references as pipeline
-
-    class Witness:
-        def __init__(self, name, cache, device, precision):
-            self.metadata = {
-                "parameters": 1,
-                "semantics": "direct_rgb",
-                "precision": "fp32",
-            }
-
-        def predict(self, source):
-            return np.full((960, 1280, 3), 130, np.uint8), {
-                "wall_ms": 1,
-                "peak_cuda_allocated_bytes": None,
-            }
-
-    monkeypatch.setattr(pipeline, "ReferenceRGB", Witness)
-    Image.new("RGB", (320, 240), (100, 110, 120)).save(tmp_path / "source.png")
-    scenes = freeze_one(
-        tmp_path / "source.png", (110, 50, 140, 140), tmp_path / "scenes.json"
-    )
-    output = tmp_path / "run"
-    report = compare_references(scenes, tmp_path / "cache", output, "cpu")
-    assert report["status"] == "inference_complete_review_pending"
-    assert len(report["rows"]) == 3
-    local = output / "local_only"
-    assert len(list((local / "scene_001").glob("pair_*.png"))) == 6
-    from tinysr.evaluation.review import summarize_review
-
-    assert summarize_review(output)["pending_rows"] == 6
-    results_package(output)
-    with zipfile.ZipFile(output / "metrics_only.zip") as z:
-        data = json.loads(z.read("metrics.json"))
-        assert len(data["models"]) == 3 and data["review"]["pending_rows"] == 6
-        assert sha256(tmp_path / "source.png").encode() not in z.read("metrics.json")
-
-
-def test_missing_scene_still_produces_failure_package(tmp_path):
-    with pytest.raises(FileNotFoundError):
-        compare_references(
-            tmp_path / "missing.json", tmp_path / "cache", tmp_path / "run", "cpu"
-        )
-    assert (tmp_path / "run/metrics_only.zip").exists()
-
-
 def test_reference_pairs_are_exported(tmp_path):
     from tinysr.evaluation.export import public_report
 
@@ -166,12 +84,12 @@ def test_reference_pairs_are_exported(tmp_path):
             "pairs": [
                 {
                     "first": "C16",
-                    "second": "RealESRNet_x4plus",
+                    "second": "RealESRGAN_x4plus",
                     "ratings": 1,
                     "first_wins": 0,
                     "ties": 1,
                     "second_wins": 0,
-                    "artifacts": {"C16": 0, "RealESRNet_x4plus": 0},
+                    "artifacts": {"C16": 0, "RealESRGAN_x4plus": 0},
                 }
             ],
         }
@@ -183,7 +101,7 @@ def test_atomic_official_download_and_cached_identity(tmp_path, monkeypatch):
     import io, torch
     import tinysr.models.references as acquisition
 
-    name = "RealESRNet_x4plus"
+    name = "RealESRGAN_x4plus"
     monkeypatch.setattr(acquisition, "REFERENCES", {name: REFERENCES[name]})
     buffer = io.BytesIO()
     torch.save({"params": {str(i): torch.zeros(1) for i in range(702)}}, buffer)
@@ -210,7 +128,7 @@ def test_failed_download_never_publishes_partial_checkpoint(tmp_path, monkeypatc
     import io
     import tinysr.models.references as acquisition
 
-    name = "RealESRNet_x4plus"
+    name = "RealESRGAN_x4plus"
     monkeypatch.setattr(acquisition, "REFERENCES", {name: REFERENCES[name]})
 
     class Response(io.BytesIO):

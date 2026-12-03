@@ -73,5 +73,7 @@ def verify(output):
         report["models"].append(row)
     report["status"] = "passed"
     write_json(output, report)
-    print("Verified three recovered checkpoints and six TFLite exports")
+    print(
+        f"Verified {len(report['models'])} deployed baseline and its float/INT8 exports"
+    )
     return report

@@ -11,7 +11,6 @@ import json
 import os
 import sys
 import types
-from pathlib import Path
 
 # allow direct pytest invocation from the extracted project directory
 
@@ -21,8 +20,6 @@ from PIL import Image
 
 from tinysr.camera.program import board_program
 from tinysr.camera.transport import Collector
-from tinysr.camera.results import save_results
-from tinysr.camera.session import inspect_jpeg
 
 
 def decoded_console(text: str):

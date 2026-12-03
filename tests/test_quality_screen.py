@@ -10,14 +10,13 @@ import pytest
 from PIL import Image
 
 from tinysr.common.io import sha256, write_json
-from tinysr.evaluation.references import freeze_one, results_package
+from tinysr.evaluation.references import freeze_one
 from tinysr.evaluation.quality_screen import (
     initialize,
     run_screen,
     prepare_review,
     export_package,
 )
-from tinysr.models.quality import CANDIDATES, HAT_FOLDER, HatRGB
 
 
 def scene(tmp_path):
@@ -41,7 +40,6 @@ def witness(monkeypatch):
             return np.full((960, 1280, 3), 155, np.uint8), {"wall_ms": 1.5}
 
     monkeypatch.setattr(screen, "ReferenceRGB", Adapter)
-    monkeypatch.setattr(screen, "HatRGB", Adapter)
     return Adapter
 
 
@@ -57,15 +55,15 @@ def test_resume_preserves_completed_candidate_and_rejects_source_mutation(
     adapter = witness(monkeypatch)
     output = tmp_path / "run"
     initialize(scene(tmp_path), output)
-    run_screen(output, tmp_path, tmp_path, "cpu", ["HAT_L_SRx4_ImageNet"])
-    prediction = output / "local_only/scene_001/HAT_L_SRx4_ImageNet.png"
+    run_screen(output, tmp_path, "cpu", ["RealESRGAN_x4plus"])
+    prediction = output / "local_only/scene_001/RealESRGAN_x4plus.png"
     digest = sha256(prediction)
-    run_screen(output, tmp_path, tmp_path, "cpu", ["HAT_L_SRx4_ImageNet"])
-    assert adapter.calls == ["HAT_L_SRx4_ImageNet"]
+    run_screen(output, tmp_path, "cpu", ["RealESRGAN_x4plus"])
+    assert adapter.calls == ["RealESRGAN_x4plus"]
     assert sha256(prediction) == digest
     Image.new("RGB", (320, 240), "white").save(tmp_path / "PRIVATE_MARKER.png")
     with pytest.raises(ValueError, match="changed"):
-        run_screen(output, tmp_path, tmp_path, "cpu", ["Real_HAT_GAN_SRx4"])
+        run_screen(output, tmp_path, "cpu", ["CodeFormer_w09"])
     assert not (output / "screen.lock").exists()
 
 
@@ -73,9 +71,9 @@ def test_failure_package_and_retry_keep_attempts(tmp_path, monkeypatch):
     witness(monkeypatch)
     output = tmp_path / "run"
     initialize(scene(tmp_path), output)
-    result = run_screen(output, tmp_path, tmp_path, "cpu", ["CodeFormer_w05"])
+    result = run_screen(output, tmp_path, "cpu", ["CodeFormer_w05"])
     assert result["candidates"]["CodeFormer_w05"] == "failed"
-    run_screen(output, tmp_path, tmp_path, "cpu", ["CodeFormer_w05"])
+    run_screen(output, tmp_path, "cpu", ["CodeFormer_w05"])
     assert len(list((output / "local_only/attempts/CodeFormer_w05").iterdir())) == 2
     assert "PRIVATE_MARKER" not in json.dumps(public(output))
 
@@ -84,14 +82,12 @@ def test_three_criteria_and_partial_candidate_set_are_explicit(tmp_path, monkeyp
     witness(monkeypatch)
     output = tmp_path / "run"
     initialize(scene(tmp_path), output)
-    run_screen(
-        output, tmp_path, tmp_path, "cpu", ["HAT_L_SRx4_ImageNet", "Real_HAT_GAN_SRx4"]
-    )
+    run_screen(output, tmp_path, "cpu", ["RealESRGAN_x4plus"])
     with pytest.raises(ValueError, match="--available"):
         prepare_review(output)
-    assert prepare_review(output, available=True)["pending_rows"] == 3
+    assert prepare_review(output, available=True)["pending_rows"] == 1
     with pytest.raises(ValueError, match="frozen"):
-        run_screen(output, tmp_path, tmp_path, "cpu", ["RealESRGAN_x4plus"])
+        run_screen(output, tmp_path, "cpu", ["CodeFormer_w05"])
     csv_path = output / "local_only/review.csv"
     with csv_path.open(newline="") as stream:
         rows = list(csv.DictReader(stream))
@@ -122,7 +118,7 @@ def test_incomplete_detail_cannot_become_completed_review(tmp_path, monkeypatch)
     witness(monkeypatch)
     output = tmp_path / "run"
     initialize(scene(tmp_path), output)
-    run_screen(output, tmp_path, tmp_path, "cpu", ["RealESRGAN_x4plus"])
+    run_screen(output, tmp_path, "cpu", ["RealESRGAN_x4plus"])
     prepare_review(output, available=True)
     path = output / "local_only/review.csv"
     with path.open(newline="") as stream:
@@ -171,13 +167,13 @@ def test_privacy_allowlist_rejects_nested_strings_and_nonfinite_values(tmp_path)
     report.update(status="PRIVATE_MARKER", error="PRIVATE_MARKER")
     report["rows"] = [
         {
-            "model": "HAT_L_SRx4_ImageNet",
+            "model": "RealESRGAN_x4plus",
             "wall_ms": "PRIVATE_MARKER",
             "path": "PRIVATE_MARKER",
         }
     ]
     report["models"] = {
-        "HAT_L_SRx4_ImageNet": {
+        "RealESRGAN_x4plus": {
             "checkpoint_sha256": "PRIVATE_MARKER",
             "path": "PRIVATE_MARKER",
         }
@@ -186,47 +182,6 @@ def test_privacy_allowlist_rejects_nested_strings_and_nonfinite_values(tmp_path)
     export_package(output)
     assert "PRIVATE_MARKER" not in json.dumps(public(output))
     assert public(output)["status"] == "unknown"
-
-
-def test_previous_reference_export_reflects_completed_review(tmp_path):
-    write_json(
-        tmp_path / "comparison.json", {"status": "inference_complete_review_pending"}
-    )
-    write_json(
-        tmp_path / "review_summary.json", {"status": "complete", "pending_rows": 0}
-    )
-    results_package(tmp_path)
-    assert public(tmp_path)["status"] == "review_complete"
-
-
-def test_small_real_hat_descriptor_forward_and_checkpoint_identity(tmp_path):
-    import torch
-    pytest.importorskip("spandrel")
-    from spandrel.architectures.HAT.__arch.HAT import HAT
-
-    network = HAT(
-        img_size=16,
-        embed_dim=30,
-        depths=(1,),
-        num_heads=(3,),
-        window_size=4,
-        upscale=4,
-        mlp_ratio=2,
-        drop_path_rate=0,
-    )
-    file = tmp_path / CANDIDATES["HAT_L_SRx4_ImageNet"]["file"]
-    torch.save({"params_ema": network.state_dict()}, file)
-    write_json(
-        tmp_path / "HAT_L_SRx4_ImageNet.json",
-        {"sha256": sha256(file), "source_url": HAT_FOLDER},
-    )
-    adapter = HatRGB("HAT_L_SRx4_ImageNet", tmp_path, "cpu")
-    rgb, stats = adapter.predict(Image.new("RGB", (19, 17), (80, 90, 100)))
-    assert rgb.shape == (68, 76, 3)
-    assert stats["wall_ms"] > 0
-    file.write_bytes(b"changed")
-    with pytest.raises(ValueError, match="identity|receipt"):
-        HatRGB("HAT_L_SRx4_ImageNet", tmp_path, "cpu")
 
 
 def test_validation_control_excludes_test_members_and_exports_only_scores(
@@ -250,7 +205,7 @@ def test_validation_control_excludes_test_members_and_exports_only_scores(
         },
     )
     output = prepare_control(inputs, manifest, tmp_path / "control", count=1)
-    run_screen(output, tmp_path, tmp_path, "cpu", ["HAT_L_SRx4_ImageNet"])
+    run_screen(output, tmp_path, "cpu", ["RealESRGAN_x4plus"])
     scores = public(output)["synthetic_validation"]
     assert scores["scope"] == "synthetic_validation_interior_face"
     assert len(scores["rows"]) == 2
@@ -267,33 +222,6 @@ def test_lock_blocks_parallel_mutation(tmp_path):
     (output / "screen.lock").write_text("active")
     with pytest.raises(FileExistsError):
         prepare_review(output, available=True)
-
-
-def test_fixed_hat_acquisition_keeps_receipts_when_later_download_fails(
-    tmp_path, monkeypatch
-):
-    import torch
-    gdown = pytest.importorskip("gdown")
-    from tinysr.models.quality import fetch_hats
-
-    failed = [True]
-    calls = []
-
-    def download(id, output, quiet):
-        calls.append(id)
-        if id == CANDIDATES["Real_HAT_GAN_SRx4_sharper"]["drive_id"] and failed[0]:
-            raise OSError("network witness")
-        torch.save({"params_ema": {"w": torch.zeros(1)}}, output)
-        return output
-
-    monkeypatch.setattr(gdown, "download", download)
-    with pytest.raises(OSError):
-        fetch_hats(tmp_path)
-    assert (tmp_path / "HAT_L_SRx4_ImageNet.json").exists()
-    assert not list(tmp_path.glob("*.part"))
-    failed[0] = False
-    assert len(fetch_hats(tmp_path)) == 3
-    assert len(calls) == 4
 
 
 def test_external_setup_download_rejects_partial_and_wrong_cache_provenance(

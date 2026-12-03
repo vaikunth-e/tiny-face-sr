@@ -6,7 +6,6 @@ import csv
 import itertools
 import json
 import random
-import zipfile
 from pathlib import Path
 
 from PIL import Image, ImageDraw

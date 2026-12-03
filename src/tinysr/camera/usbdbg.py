@@ -1,4 +1,4 @@
-"""Validated USBDBG host transport reused from Camera Lab v2.
+"""USBDBG host transport for temporary camera programs
 
 The device executes temporary MicroPython without a camera flash write.
 """
@@ -53,10 +53,12 @@ class OpenMV:
             self.port.close()
 
     def cmd(self, opcode, count=0, payload=b""):
+        """Write one USBDBG header and optional payload, then flush the serial stream"""
         self.port.write(struct.pack("<BBI", USBDBG, opcode, count) + payload)
         self.port.flush()
 
     def read(self, n, timeout=4):
+        """Collect exactly n bytes before the monotonic deadline"""
         out = bytearray()
         deadline = time.monotonic() + timeout
         while len(out) < n:
@@ -68,17 +70,21 @@ class OpenMV:
         return bytes(out)
 
     def stop(self):
+        """Request script termination and allow the camera to release its previous loop"""
         self.cmd(CMD["stop"])
         time.sleep(0.13)
 
     def enable_fb(self):
+        """Enable the camera JPEG framebuffer for USB reads"""
         self.cmd(CMD["fb_enable"], 4, struct.pack("<I", 1))
 
     def execute(self, code):
+        """Send a temporary UTF-8 script without writing camera flash"""
         raw = code.encode("utf-8")
         self.cmd(CMD["exec"], len(raw), raw)
 
     def text(self):
+        """Read at most 128 bytes from the camera console ring buffer"""
         self.cmd(CMD["text_len"], 4)
         size = struct.unpack("<I", self.read(4))[0]
         if size > 200_000:
@@ -92,16 +98,19 @@ class OpenMV:
         return self.read(count, 5).decode("utf-8", "replace")
 
     def version(self):
+        """Read the three-integer firmware version through USBDBG"""
         self.cmd(CMD["version"], 12)
         return ".".join(map(str, struct.unpack("<III", self.read(12))))
 
     def start(self, code):
+        """Stop the previous script, clear stale text and run the capture program"""
         self.stop()
         self.text()  # clear stale console output before a new experiment
         self.enable_fb()
         self.execute(code)
 
     def get_jpeg(self, expected=None, *, timeout=None):
+        """Validate framebuffer dimensions, transfer bounds and JPEG contents before returning bytes"""
         deadline = time.monotonic() + timeout if timeout is not None else None
         self.cmd(CMD["frame_size"], 12)
         w, h, size = struct.unpack(
@@ -127,6 +136,7 @@ class OpenMV:
         return buf
 
     def wait_token(self, token, timeout=20):
+        """Wait for a console marker and surface camera tracebacks before timeout"""
         text = ""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:

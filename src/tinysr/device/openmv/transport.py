@@ -1,17 +1,21 @@
 def millis():
+    # read the wrapping camera millisecond clock
     return time.ticks_ms()
 
 
 def difference(start):
+    # compute elapsed time safely across clock wrap
     return time.ticks_diff(millis(), start)
 
 
 def memory():
+    # collect garbage before reporting the MicroPython heap
     gc.collect()
     return {"free": int(gc.mem_free()), "allocated": int(gc.mem_alloc())}
 
 
 def phase(name, **details):
+    # record the stage and emit progress before the next operation
     item = {"name": name, "memory": memory()}
     item.update(details)
     report["stages"].append(item)
@@ -21,6 +25,7 @@ def phase(name, **details):
 
 def stream(kind, content, chunk_size, pause):
     # transfer one completed image or report with ordering and digest checks
+    # send ordered base64 chunks with byte length and SHA256 integrity checks
     source = memoryview(content)
     total = len(source)
     if kind != "REPORT" and total > MAX_JPEG_BYTES:

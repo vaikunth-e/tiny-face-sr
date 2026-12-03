@@ -7,6 +7,7 @@ W, H, SCALE, TILE, HALO, VALID = 320, 240, 4, 64, 3, 58
 
 
 def clamp(rect):
+    """Clip a half-open source rectangle to the configured frame"""
     if rect is None:
         return None
     x, y, w, h = (int(t) for t in rect)

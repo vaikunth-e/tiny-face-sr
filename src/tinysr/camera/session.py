@@ -92,9 +92,10 @@ def run_camera(
 
 def local_comparison(images: dict, folder: Path, *, neural_applied: bool) -> None:
     """create a local review visualization without modifying camera image files"""
-    with Image.open(io.BytesIO(images["BASE"])) as base, Image.open(
-        io.BytesIO(images["NEURAL"])
-    ) as neural:
+    with (
+        Image.open(io.BytesIO(images["BASE"])) as base,
+        Image.open(io.BytesIO(images["NEURAL"])) as neural,
+    ):
         base_rgb = base.convert("RGB")
         neural_rgb = neural.convert("RGB")
         sheet = Image.new("RGB", (SIZE[0] * 2, SIZE[1] + 38), "#202020")

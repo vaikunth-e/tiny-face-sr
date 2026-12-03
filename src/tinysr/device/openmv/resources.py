@@ -5,6 +5,7 @@ report = {"experiment": "camera_resources_v1", "stages": [], "errors": []}
 
 
 def memory_snapshot():
+    # record heap statistics without equating them to total physical memory
     data = {}
     for name in ("mem_free", "mem_alloc"):
         try:
@@ -16,6 +17,7 @@ def memory_snapshot():
 
 def record(name, **details):
     # send a short stage marker before any potentially fragile allocation
+    # save a named allocation stage and emit a console progress marker
     item = {"name": name, "memory": memory_snapshot()}
     item.update(details)
     report["stages"].append(item)
@@ -26,6 +28,7 @@ def record(name, **details):
 
 def attempt_image(name, width, height, source=None, draw=False):
     # allocation failures remain a measurement, not proof of total ram size
+    # measure allocation and release while preserving failures as evidence
     gc.collect()
     start = time.ticks_ms()
     size = width * height * 2
@@ -78,7 +81,7 @@ try:
     frame = sensor.snapshot()
     record("qvga_captured", source_dimensions=[int(frame.width()), int(frame.height())])
 
-    # this strip geometry was already used by the successful v4 experiment
+    # measure a narrow output strip before attempting a full-frame allocation
     attempt_image("rgb565_strip_1280x16", 1280, 16, frame, True)
 
     # check a neural-sized image buffer as an additional allocator reference

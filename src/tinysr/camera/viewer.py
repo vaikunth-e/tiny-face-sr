@@ -52,6 +52,7 @@ class Preview:
         self.thread.start()
 
     def _receive(self, port):
+        """Own the USB connection in one thread and publish the latest complete frame"""
         try:
             with CameraStream(port) as camera:
                 self.phase = f"Waiting for a QVGA JPEG on {port}"
@@ -73,6 +74,7 @@ class FrameRate:
         self.samples = deque()
 
     def record(self, now):
+        """Count real frame arrivals or presentations rather than GUI timer callbacks"""
         self.samples.append(now)
         while len(self.samples) > 2 and now - self.samples[1] >= 2:
             self.samples.popleft()
@@ -90,6 +92,7 @@ class PreviewBenchmark:
         self.max_gap = 0.0
 
     def record(self, now, number):
+        """Count real frame arrivals or presentations rather than GUI timer callbacks"""
         if self.first_time is None:
             self.first_time = now
             self.first_frame = number
@@ -116,8 +119,12 @@ class PreviewBenchmark:
 
 
 def launch(
-    port=None, *, photos=Path("work/camera_photos"), device="auto", benchmark=None,
-    face_model=DEFAULT_MODEL
+    port=None,
+    *,
+    photos=Path("work/camera_photos"),
+    device="auto",
+    benchmark=None,
+    face_model=DEFAULT_MODEL,
 ):
     """Run the viewer on the Tk main thread; load PyTorch only for C16"""
     import tkinter as tk
@@ -149,7 +156,9 @@ def launch(
     face_bar.grid(row=3, column=0, sticky="ew")
     reduction_value = tk.StringVar(value="2")
     face_choice = tk.StringVar()
-    face_picker = ttk.Combobox(face_bar, textvariable=face_choice, state="readonly", width=24)
+    face_picker = ttk.Combobox(
+        face_bar, textvariable=face_choice, state="readonly", width=24
+    )
     ttk.Label(root, textvariable=status, padding=(8, 0, 8, 8)).grid(row=4, sticky="w")
 
     preview = None
@@ -171,9 +180,12 @@ def launch(
     checkpoint = None
 
     def draw(image):
+        """Fit the image to the canvas while retaining source-to-display coordinates"""
         nonlocal rendered, layout
         width, height = max(1, canvas.winfo_width()), max(1, canvas.winfo_height())
-        scale = min(width / image.width, height / image.height, 6.0 if mode == "crop" else 2.0)
+        scale = min(
+            width / image.width, height / image.height, 6.0 if mode == "crop" else 2.0
+        )
         size = (max(1, round(image.width * scale)), max(1, round(image.height * scale)))
         left, top = (width - size[0]) // 2, (height - size[1]) // 2
         layout = (left, top, *size)
@@ -192,21 +204,34 @@ def launch(
             )
 
         if mode == "photo":
+
             def mapped(x, y):
-                return left + x * size[0] / image.width, top + y * size[1] / image.height
+                """Map one source-space overlay point into canvas coordinates"""
+                return left + x * size[0] / image.width, top + y * size[
+                    1
+                ] / image.height
 
             for index, face in enumerate(detections, 1):
                 x, y, w, h = face.box
-                canvas.create_rectangle(*mapped(x, y), *mapped(x + w, y + h), outline="#ffb45b")
-                canvas.create_text(*mapped(x, y), text=str(index), anchor="sw", fill="#ffb45b")
+                canvas.create_rectangle(
+                    *mapped(x, y), *mapped(x + w, y + h), outline="#ffb45b"
+                )
+                canvas.create_text(
+                    *mapped(x, y), text=str(index), anchor="sw", fill="#ffb45b"
+                )
                 for x, y in face.landmarks:
                     px, py = mapped(x, y)
-                    canvas.create_oval(px - 2, py - 2, px + 2, py + 2, fill="#ffb45b", outline="")
+                    canvas.create_oval(
+                        px - 2, py - 2, px + 2, py + 2, fill="#ffb45b", outline=""
+                    )
             if crop_plan is not None:
-                points = [value for x, y in crop_plan.corners() for value in mapped(x, y)]
+                points = [
+                    value for x, y in crop_plan.corners() for value in mapped(x, y)
+                ]
                 canvas.create_polygon(*points, fill="", outline="#60eac4", width=2)
 
     def show(next_mode):
+        """Switch the displayed view and reset preview measurement when returning to live"""
         nonlocal mode, shown_frame, rate, performance, anchor
         mode = next_mode
         anchor = None
@@ -225,6 +250,7 @@ def launch(
             canvas.delete("all")
 
     def refresh_ports():
+        """List ports and preselect a uniquely recognized OpenMV without opening it"""
         try:
             ports, candidates = discover_ports()
         except (OSError, RuntimeError) as error:
@@ -243,6 +269,7 @@ def launch(
             status.set("No serial ports found. Connect the camera and click Refresh.")
 
     def connect():
+        """Start one preview worker or request that the existing worker disconnect"""
         nonlocal preview, last_phase
         if preview:
             preview.stop.set()
@@ -262,6 +289,7 @@ def launch(
         status.set(preview.phase)
 
     def choose_photo(path):
+        """Load an oriented photo and clear selections and results from the previous image"""
         nonlocal source, enhanced, selection, anchor, detections, crop_plan, crop_image
         with Image.open(path) as image:
             source = ImageOps.exif_transpose(image).convert("RGB")
@@ -273,6 +301,7 @@ def launch(
         status.set(f"{Path(path).name} · {source.width}×{source.height}")
 
     def take():
+        """Save the exact JPEG belonging to the displayed live frame under a new filename"""
         nonlocal latest_photo
         # save precisely the frame owned by the current live canvas
         if (
@@ -294,6 +323,7 @@ def launch(
             messagebox.showerror("Capture failed", str(error), parent=root)
 
     def open_photo():
+        """Ask for a JPEG or PNG file and load it as the new source"""
         if busy:
             return
         initial = photos if photos.is_dir() else photos.parent
@@ -310,12 +340,14 @@ def launch(
                 messagebox.showerror("Open failed", str(error), parent=root)
 
     def point(event):
+        """Convert a mouse position into bounded original-photo pixel coordinates"""
         left, top, width, height = layout
         x = round((event.x - left) * source.width / width)
         y = round((event.y - top) * source.height / height)
         return max(0, min(source.width, x)), max(0, min(source.height, y))
 
     def start_selection(event):
+        """Begin a manual crop only while the original photo is editable"""
         nonlocal anchor, detections, crop_plan, crop_image
         if mode == "photo" and source is not None and layout and not busy:
             detections = ()
@@ -325,6 +357,7 @@ def launch(
             anchor = point(event)
 
     def resize_selection(event):
+        """Update the rectangle in source pixels as the mouse moves"""
         nonlocal selection
         if anchor is not None and mode == "photo" and not busy:
             x, y = point(event)
@@ -334,6 +367,7 @@ def launch(
             draw(source)
 
     def finish_selection(event):
+        """Convert the completed rectangle into a square face crop plan"""
         nonlocal anchor, crop_plan, crop_image
         resize_selection(event)
         anchor = None
@@ -347,6 +381,7 @@ def launch(
                 status.set(str(error))
 
     def submit(kind, function):
+        """Run one slow operation off the GUI thread and return its result through the queue"""
         nonlocal busy
         if busy:
             return
@@ -354,6 +389,7 @@ def launch(
         face_picker.configure(state="disabled")
 
         def work():
+            """Publish either the worker result or its error for the GUI to consume"""
             try:
                 result.put((kind, function(), None))
             except Exception as error:
@@ -362,6 +398,7 @@ def launch(
         Thread(target=work, daemon=True).start()
 
     def select_face(_=None):
+        """Build the aligned crop for the chosen detection and clear manual selection"""
         nonlocal crop_plan, crop_image, selection
         if busy:
             return
@@ -374,12 +411,15 @@ def launch(
             selection = None
             show("photo")
             side = 2 * sum(value * value for value in crop_plan.axis) ** 0.5
-            status.set(f"Face {index + 1} selected · {side:.1f}-pixel square → 64×64 input")
+            status.set(
+                f"Face {index + 1} selected · {side:.1f}-pixel square → 64×64 input"
+            )
         except ValueError as error:
             crop_plan = crop_image = None
             messagebox.showerror("Alignment failed", str(error), parent=root)
 
     def detect():
+        """Find faces in the opened photo without blocking preview or GUI events"""
         if busy or source is None:
             return
         image = source
@@ -387,6 +427,7 @@ def launch(
         submit("detect", lambda: detect_faces(image, face_model))
 
     def show_crop():
+        """Display the exact 64-square sample that aligned C16 will receive"""
         nonlocal crop_image
         if busy or source is None or crop_plan is None:
             status.set("Detect and select a face, or draw a manual box first")
@@ -394,11 +435,14 @@ def launch(
         try:
             crop_image = crop_plan.sample(source, 64)
             show("crop")
-            status.set("Actual 64×64 CNN input · reflected border where the crop leaves the photo")
+            status.set(
+                "Actual 64×64 CNN input · reflected border where the crop leaves the photo"
+            )
         except Exception as error:
             messagebox.showerror("Crop preview failed", str(error), parent=root)
 
     def upscale(neural, aligned=False):
+        """Run bicubic, native C16 tiling or aligned C16 on the opened photo"""
         if busy or source is None:
             return
         if aligned:
@@ -418,18 +462,22 @@ def launch(
         submit("upscale", lambda: upscale_photo(image, roi, device=device))
 
     def choose_checkpoint():
+        """Ask for a saved desktop model without loading it on the GUI thread"""
         nonlocal checkpoint
         if busy:
             return
         path = filedialog.askopenfilename(
-            parent=root, title="Choose a trained super-resolution checkpoint",
-            initialdir="work", filetypes=[("PyTorch checkpoint", "*.pt")],
+            parent=root,
+            title="Choose a trained super-resolution checkpoint",
+            initialdir="work",
+            filetypes=[("PyTorch checkpoint", "*.pt")],
         )
         if path:
             checkpoint = Path(path)
             status.set(f"Reconstruction checkpoint: {checkpoint.name}")
 
     def compare_reconstruction():
+        """Confirm the chosen reduction and compare both reconstructions at original crop size"""
         if busy:
             return
         if source is None or crop_plan is None:
@@ -439,7 +487,12 @@ def launch(
             choose_checkpoint()
         if checkpoint is None:
             return
-        from tinysr.evaluation.reconstruction import reference_crop, save_comparison, export_metrics, input_side
+        from tinysr.evaluation.reconstruction import (
+            reference_crop,
+            save_comparison,
+            export_metrics,
+            input_side,
+        )
         from tinysr.models.face_inference import load_predictor
 
         image, crop, weights = source, crop_plan, checkpoint
@@ -456,18 +509,31 @@ def launch(
             f"{input_side(reference.width, reduction)}x{input_side(reference.width, reduction)} "
             f"({reduction:g}x reduction). Compare bicubic and FaceSR against "
             "the original crop. Model output is resized to the reference dimensions. Save private results under work/reconstruction. "
-            "This is desktop processing; the original photo is preserved.", parent=root,
+            "This is desktop processing; the original photo is preserved.",
+            parent=root,
         ):
             return
         status.set("Loading FaceSR and reconstructing the deliberately reduced crop")
 
         def process():
+            """Load the chosen model and save private comparison images in a new numbered folder"""
             predict, identity = load_predictor(weights, device)
             number = 1
-            while (directory := Path("work/reconstruction") / f"review_{number:04}").exists():
+            while (
+                directory := Path("work/reconstruction") / f"review_{number:04}"
+            ).exists():
                 number += 1
-            sheet, metrics = save_comparison(directory / "local_only" / "sample_001", image, crop, predict, identity, reduction=reduction)
-            export_metrics(directory, [{"sample": "sample_001", **metrics}], reduction=reduction)
+            sheet, metrics = save_comparison(
+                directory / "local_only" / "sample_001",
+                image,
+                crop,
+                predict,
+                identity,
+                reduction=reduction,
+            )
+            export_metrics(
+                directory, [{"sample": "sample_001", **metrics}], reduction=reduction
+            )
             return sheet, directory
 
         submit("reconstruction", process)
@@ -484,17 +550,26 @@ def launch(
         if checkpoint is None:
             return
         from tinysr.evaluation.campaign_review import selected_review
+
         # capture the selection before the background operation starts
         image, crop, weights = source, crop_plan, checkpoint
-        status.set("Preparing full-output review; the selected checkpoint determines 3x or 8x")
+        status.set(
+            "Preparing full-output review; the selected checkpoint determines 3x or 8x"
+        )
+
         def process():
+            """Load the chosen model and save private comparison images in a new numbered folder"""
             number = 1
-            while (directory := Path('work/campaign_reviews') / f'review_{number:04}').exists():
+            while (
+                directory := Path("work/campaign_reviews") / f"review_{number:04}"
+            ).exists():
                 number += 1
             return selected_review(image, crop, weights, directory, device)
-        submit('reconstruction', process)
+
+        submit("reconstruction", process)
 
     def save_result():
+        """Ask for a PNG destination and save the current result"""
         if enhanced is None or busy:
             return
         path = filedialog.asksaveasfilename(
@@ -511,6 +586,7 @@ def launch(
                 messagebox.showerror("Save failed", str(error), parent=root)
 
     def poll():
+        """Present fresh frames and finished worker results on the Tk thread"""
         nonlocal preview, shown_frame, busy, enhanced, benchmark, last_phase
         nonlocal detections, crop_plan, crop_image, selection
         if preview and not preview.thread.is_alive():
@@ -568,23 +644,40 @@ def launch(
             busy = False
             face_picker.configure(state="readonly")
             if error:
-                messagebox.showerror("Face detection failed" if kind == "detect" else "Upscale failed", error, parent=root)
-                status.set("Face detection failed" if kind == "detect" else "Upscale failed")
+                messagebox.showerror(
+                    "Face detection failed" if kind == "detect" else "Upscale failed",
+                    error,
+                    parent=root,
+                )
+                status.set(
+                    "Face detection failed" if kind == "detect" else "Upscale failed"
+                )
             elif kind == "detect":
                 detections = payload
                 crop_plan = crop_image = selection = None
-                face_picker.configure(values=tuple(f"Face {i} · score {face.confidence:.2f}" for i, face in enumerate(detections, 1)))
+                face_picker.configure(
+                    values=tuple(
+                        f"Face {i} · score {face.confidence:.2f}"
+                        for i, face in enumerate(detections, 1)
+                    )
+                )
                 face_choice.set("")
                 show("photo")
                 if len(detections) == 1:
                     face_picker.current(0)
                     select_face()
                 else:
-                    status.set("Choose a face from the list" if detections else "No face found; draw a manual box or keep bicubic")
+                    status.set(
+                        "Choose a face from the list"
+                        if detections
+                        else "No face found; draw a manual box or keep bicubic"
+                    )
             elif kind == "reconstruction":
                 enhanced, directory = payload
                 show("result")
-                status.set(f"Desktop reconstruction comparison saved: {directory} (individual PNGs in local_only)")
+                status.set(
+                    f"Desktop reconstruction comparison saved: {directory} (individual PNGs in local_only)"
+                )
             else:
                 enhanced = payload
                 show("result")
@@ -592,12 +685,14 @@ def launch(
         root.after(10, poll)
 
     def close():
+        """Request preview shutdown before allowing the GUI loop to exit"""
         nonlocal closing
         closing = True
         if preview:
             preview.stop.set()
 
     def redraw(_):
+        """Refit the current still image after a canvas resize"""
         image = {"photo": source, "result": enhanced, "crop": crop_image}.get(mode)
         if image is not None:
             draw(image)
@@ -628,15 +723,28 @@ def launch(
     face_picker.pack(side="left", padx=6)
     face_picker.bind("<<ComboboxSelected>>", select_face)
     ttk.Button(face_bar, text="Face crop", command=show_crop).pack(side="left", padx=6)
-    ttk.Button(face_bar, text="Aligned C16 4×", command=lambda: upscale(True, aligned=True)).pack(side="left")
-    ttk.Button(face_bar, text="SR checkpoint", command=choose_checkpoint).pack(side="left", padx=6)
+    ttk.Button(
+        face_bar, text="Aligned C16 4×", command=lambda: upscale(True, aligned=True)
+    ).pack(side="left")
+    ttk.Button(face_bar, text="SR checkpoint", command=choose_checkpoint).pack(
+        side="left", padx=6
+    )
     comparison_bar = ttk.Frame(root, padding=8)
     comparison_bar.grid(row=5, column=0, sticky="ew")
     ttk.Label(comparison_bar, text="Input reduction (per dimension)").pack(side="left")
-    ttk.Combobox(comparison_bar, textvariable=reduction_value, values=("1.25", "1.5", "2", "3", "4", "8"),
-                 state="readonly", width=6).pack(side="left", padx=6)
-    ttk.Button(comparison_bar, text="Compare reconstruction", command=compare_reconstruction).pack(side="left")
-    ttk.Button(comparison_bar, text="Full output review", command=full_output_review).pack(side="left", padx=6)
+    ttk.Combobox(
+        comparison_bar,
+        textvariable=reduction_value,
+        values=("1.25", "1.5", "2", "3", "4", "8"),
+        state="readonly",
+        width=6,
+    ).pack(side="left", padx=6)
+    ttk.Button(
+        comparison_bar, text="Compare reconstruction", command=compare_reconstruction
+    ).pack(side="left")
+    ttk.Button(
+        comparison_bar, text="Full output review", command=full_output_review
+    ).pack(side="left", padx=6)
     canvas.bind("<ButtonPress-1>", start_selection)
     canvas.bind("<B1-Motion>", resize_selection)
     canvas.bind("<ButtonRelease-1>", finish_selection)

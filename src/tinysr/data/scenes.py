@@ -1,6 +1,5 @@
 """Bind saved camera frames, explicit ROIs, and optional controls into a local manifest."""
 
-import argparse
 import csv
 from pathlib import Path
 
@@ -9,6 +8,7 @@ from tinysr.evaluation.compare import load_scenes
 
 
 def freeze(table, output):
+    """Record confirmed QVGA sources, crop bounds and exact control-image identities"""
     table, output = Path(table).resolve(), Path(output).resolve()
     if output.exists():
         raise FileExistsError(
@@ -19,6 +19,7 @@ def freeze(table, output):
         for row in csv.DictReader(stream):
 
             def path(field):
+                """Resolve CSV paths relative to the input table"""
                 p = Path(row[field])
                 return p if p.is_absolute() else table.parent / p
 

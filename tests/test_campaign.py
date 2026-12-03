@@ -1,4 +1,5 @@
 """Numerical, resume, privacy and scheduler controls for the campaign"""
+
 import json
 from pathlib import Path
 import subprocess
@@ -7,7 +8,7 @@ import numpy as np
 from PIL import Image
 import pytest
 
-torch = pytest.importorskip('torch')
+torch = pytest.importorskip("torch")
 from tinysr.common.io import sha256
 from tinysr.models.generative import generator, initialize
 from tinysr.training.campaign import make_plan, read_plan, DEFAULTS, submit
@@ -16,291 +17,677 @@ from tinysr.training.campaign_engine import run
 from tinysr.training.campaign_losses import VGGFeatures
 from tinysr.evaluation.campaign_review import selected_review
 
+
 @pytest.fixture(autouse=True)
 def threads():
     torch.set_num_threads(1)
 
+
 def dataset(tmp_path):
-    root = tmp_path / 'data';root.mkdir()
+    root = tmp_path / "data"
+    root.mkdir()
     rows = []
-    for i, split in enumerate(['train'] * 4 + ['val']):
-        path = root / f'{i}.png'
-        a = np.random.default_rng(i).integers(0,256,(1024,1024,3),np.uint8)
+    for i, split in enumerate(["train"] * 4 + ["val"]):
+        path = root / f"{i}.png"
+        a = np.random.default_rng(i).integers(0, 256, (1024, 1024, 3), np.uint8)
         Image.fromarray(a).save(path)
-        rows.append({'id':i,'split':split,'path':path.name,'sha256':sha256(path)})
-    (root/'pairs.json').write_text(json.dumps({'rows':rows}))
-    membership=tmp_path/'members.json';membership.write_text(json.dumps({'pairs':rows}))
-    receipt=tmp_path/'audit.json';audit(root,receipt,membership)
-    return root,receipt,rows
+        rows.append(
+            {"id": i, "split": split, "path": path.name, "sha256": sha256(path)}
+        )
+    (root / "pairs.json").write_text(json.dumps({"rows": rows}))
+    membership = tmp_path / "members.json"
+    membership.write_text(json.dumps({"pairs": rows}))
+    receipt = tmp_path / "audit.json"
+    audit(root, receipt, membership)
+    return root, receipt, rows
+
 
 class TestFeatures(torch.nn.Module):
     __test__ = False
-    def __init__(self,path): super().__init__()
-    def distance(self,a,b): return (a-b).abs().mean()
-    def forward(self,a,b): return self.distance(a,b)
 
-def config(objective='gan',stage='objective'):
-    return {**DEFAULTS,'input_size':8,'micro_batch':1,'batch_size':2,'workers':0,
-        'stage':stage,'objective':objective,'schedule_epochs':2,'minimum_warm_epochs':1,
-        'checkpoint_every':1,'patch_size':16,'discriminator_width':4,
-        'model':{'architecture':'residual','channels':4,'blocks':1,'scale':3,'input_size':128},
-        'loss_weights':{'pixel':1.,'perceptual':.1 if objective!='pixel' else 0,
-                        'adversarial':.005 if objective=='gan' else 0}}
+    def __init__(self, path):
+        super().__init__()
+
+    def distance(self, a, b):
+        return (a - b).abs().mean()
+
+    def forward(self, a, b):
+        return self.distance(a, b)
+
+
+def config(objective="gan", stage="objective"):
+    return {
+        **DEFAULTS,
+        "input_size": 8,
+        "micro_batch": 1,
+        "batch_size": 2,
+        "workers": 0,
+        "stage": stage,
+        "objective": objective,
+        "schedule_epochs": 2,
+        "minimum_warm_epochs": 1,
+        "checkpoint_every": 1,
+        "patch_size": 16,
+        "discriminator_width": 4,
+        "model": {
+            "architecture": "residual",
+            "channels": 4,
+            "blocks": 1,
+            "scale": 3,
+            "input_size": 128,
+        },
+        "loss_weights": {
+            "pixel": 1.0,
+            "perceptual": 0.1 if objective != "pixel" else 0,
+            "adversarial": 0.005 if objective == "gan" else 0,
+        },
+    }
+
 
 def test_plan_has_fourteen_candidates_with_shared_bases(tmp_path):
-    path=tmp_path/'plan.json';make_plan(path);plan=read_plan(path)
-    final=[n for n in plan['nodes'] if n['config']['stage']=='objective']
-    assert len(final)==14 and len(plan['nodes'])==19
-    assert sum(n['config']['objective']=='gan' for n in final)==6
-    assert all(n['config']['total_updates']==400000 and n['config']['schedule_epochs'] is None for n in final)
-    assert all(n['config']['schedule_epochs'] is None for n in plan['nodes'] if n['config']['stage']=='warm')
-    for scale in (3,8):
-        small=[n for n in final if n['id'].startswith(f'small_{scale}')]
-        assert len({n['parent'] for n in small})==1
-    with pytest.raises(FileExistsError): make_plan(path)
+    path = tmp_path / "plan.json"
+    make_plan(path)
+    plan = read_plan(path)
+    final = [n for n in plan["nodes"] if n["config"]["stage"] == "objective"]
+    assert len(final) == 14 and len(plan["nodes"]) == 19
+    assert sum(n["config"]["objective"] == "gan" for n in final) == 6
+    assert all(
+        n["config"]["total_updates"] == 400000
+        and n["config"]["schedule_epochs"] is None
+        for n in final
+    )
+    assert all(
+        n["config"]["schedule_epochs"] is None
+        for n in plan["nodes"]
+        if n["config"]["stage"] == "warm"
+    )
+    for scale in (3, 8):
+        small = [n for n in final if n["id"].startswith(f"small_{scale}")]
+        assert len({n["parent"] for n in small}) == 1
+    with pytest.raises(FileExistsError):
+        make_plan(path)
 
-@pytest.mark.parametrize('kind,scale',[('residual',3),('residual',8),('dense',3),('dense',8)])
-def test_generator_shapes_and_zero_head(kind,scale):
-    model=generator({'architecture':kind,'channels':4,'blocks':1,'scale':scale})
-    low=torch.rand(1,3,8,8);base=torch.rand(1,3,8*scale,8*scale)
-    assert torch.equal(model(low,base),base)
-    (model(low,base)-.2).square().mean().backward()
-    assert model.output.weight.grad.abs().sum()>0
+
+@pytest.mark.parametrize(
+    "kind,scale", [("residual", 3), ("residual", 8), ("dense", 3), ("dense", 8)]
+)
+def test_generator_shapes_and_zero_head(kind, scale):
+    model = generator(
+        {"architecture": kind, "channels": 4, "blocks": 1, "scale": scale}
+    )
+    low = torch.rand(1, 3, 8, 8)
+    base = torch.rand(1, 3, 8 * scale, 8 * scale)
+    assert torch.equal(model(low, base), base)
+    (model(low, base) - 0.2).square().mean().backward()
+    assert model.output.weight.grad.abs().sum() > 0
+
 
 def test_transfer_body_and_complete_weights(tmp_path):
-    cfg={'architecture':'residual','channels':4,'blocks':1,'scale':8}
-    model=generator(cfg);checkpoint=tmp_path/'source.pt'
-    torch.save({'model_config':cfg,'model_state':model.state_dict()},checkpoint)
-    other=generator(cfg);assert initialize(other,cfg,checkpoint)=='full_generator'
-    assert all(torch.equal(v,other.state_dict()[k]) for k,v in model.state_dict().items())
-    cfg3={**cfg,'scale':3};small=generator(cfg3)
-    assert initialize(small,cfg3,checkpoint)=='feature_body_only'
-    assert torch.equal(small.input.weight,model.input.weight)
-    with pytest.raises(ValueError): initialize(generator({**cfg,'channels':8}),{**cfg,'channels':8},checkpoint)
+    cfg = {"architecture": "residual", "channels": 4, "blocks": 1, "scale": 8}
+    model = generator(cfg)
+    checkpoint = tmp_path / "source.pt"
+    torch.save({"model_config": cfg, "model_state": model.state_dict()}, checkpoint)
+    other = generator(cfg)
+    assert initialize(other, cfg, checkpoint) == "full_generator"
+    assert all(
+        torch.equal(v, other.state_dict()[k]) for k, v in model.state_dict().items()
+    )
+    cfg3 = {**cfg, "scale": 3}
+    small = generator(cfg3)
+    assert initialize(small, cfg3, checkpoint) == "feature_body_only"
+    assert torch.equal(small.input.weight, model.input.weight)
+    with pytest.raises(ValueError):
+        initialize(
+            generator({**cfg, "channels": 8}), {**cfg, "channels": 8}, checkpoint
+        )
     # dense objective branches must load their complete prepared dense parent
-    dense_cfg={**cfg,'architecture':'dense'}
-    dense=generator(dense_cfg);torch.save({'model_config':dense_cfg,'model_state':dense.state_dict()},checkpoint)
-    target=generator(dense_cfg)
-    assert initialize(target,dense_cfg,checkpoint)=='full_generator'
-    assert all(torch.equal(v,target.state_dict()[k]) for k,v in dense.state_dict().items())
+    dense_cfg = {**cfg, "architecture": "dense"}
+    dense = generator(dense_cfg)
+    torch.save(
+        {"model_config": dense_cfg, "model_state": dense.state_dict()}, checkpoint
+    )
+    target = generator(dense_cfg)
+    assert initialize(target, dense_cfg, checkpoint) == "full_generator"
+    assert all(
+        torch.equal(v, target.state_dict()[k]) for k, v in dense.state_dict().items()
+    )
 
 
 def test_milestone_learning_rate_and_ema():
-    from tinysr.training.campaign_engine import objective_lr,update_ema
-    assert objective_lr(DEFAULTS,0)==1e-4
-    assert objective_lr(DEFAULTS,49999)==1e-4
-    assert objective_lr(DEFAULTS,50000)==5e-5
-    assert objective_lr(DEFAULTS,300000)==6.25e-6
-    current=torch.nn.Linear(2,1);average=torch.nn.Linear(2,1)
+    from tinysr.training.campaign_engine import objective_lr, update_ema
+
+    assert objective_lr(DEFAULTS, 0) == 1e-4
+    assert objective_lr(DEFAULTS, 49999) == 1e-4
+    assert objective_lr(DEFAULTS, 50000) == 5e-5
+    assert objective_lr(DEFAULTS, 300000) == 6.25e-6
+    current = torch.nn.Linear(2, 1)
+    average = torch.nn.Linear(2, 1)
     with torch.no_grad():
-        current.weight.fill_(2);average.weight.zero_()
-    update_ema(average,current,.5)
-    assert torch.equal(average.weight,torch.ones_like(average.weight))
+        current.weight.fill_(2)
+        average.weight.zero_()
+    update_ema(average, current, 0.5)
+    assert torch.equal(average.weight, torch.ones_like(average.weight))
 
 
 def test_lpips_calibration_and_identical_inputs(tmp_path):
     from tinysr.training.campaign_metrics import AlexLPIPS
+
     # fixture assets test calibration and shape handling without a network download
-    torch.save({'features.'+k:v for k,v in torch.nn.Sequential(
-        torch.nn.Conv2d(3,64,11,stride=4,padding=2),torch.nn.ReLU(),torch.nn.MaxPool2d(3,2),
-        torch.nn.Conv2d(64,192,5,padding=2),torch.nn.ReLU(),torch.nn.MaxPool2d(3,2),
-        torch.nn.Conv2d(192,384,3,padding=1),torch.nn.ReLU(),
-        torch.nn.Conv2d(384,256,3,padding=1),torch.nn.ReLU(),
-        torch.nn.Conv2d(256,256,3,padding=1),torch.nn.ReLU()).state_dict().items()},tmp_path/'alexnet.pth')
-    torch.save({f'lin{i}.model.1.weight':torch.ones(1,c,1,1) for i,c in enumerate((64,192,384,256,256))},tmp_path/'lpips_alex.pth')
-    metric=AlexLPIPS(tmp_path,verify=False)
-    image=torch.rand(1,3,64,64)
-    assert float(metric(image,image))==0
-    assert float(metric(image,1-image))>0
+    torch.save(
+        {
+            "features." + k: v
+            for k, v in torch.nn.Sequential(
+                torch.nn.Conv2d(3, 64, 11, stride=4, padding=2),
+                torch.nn.ReLU(),
+                torch.nn.MaxPool2d(3, 2),
+                torch.nn.Conv2d(64, 192, 5, padding=2),
+                torch.nn.ReLU(),
+                torch.nn.MaxPool2d(3, 2),
+                torch.nn.Conv2d(192, 384, 3, padding=1),
+                torch.nn.ReLU(),
+                torch.nn.Conv2d(384, 256, 3, padding=1),
+                torch.nn.ReLU(),
+                torch.nn.Conv2d(256, 256, 3, padding=1),
+                torch.nn.ReLU(),
+            )
+            .state_dict()
+            .items()
+        },
+        tmp_path / "alexnet.pth",
+    )
+    torch.save(
+        {
+            f"lin{i}.model.1.weight": torch.ones(1, c, 1, 1)
+            for i, c in enumerate((64, 192, 384, 256, 256))
+        },
+        tmp_path / "lpips_alex.pth",
+    )
+    metric = AlexLPIPS(tmp_path, verify=False)
+    image = torch.rand(1, 3, 64, 64)
+    assert float(metric(image, image)) == 0
+    assert float(metric(image, 1 - image)) > 0
     assert all(not p.requires_grad for p in metric.parameters())
-    with pytest.raises(ValueError):AlexLPIPS(tmp_path)
+    with pytest.raises(ValueError):
+        AlexLPIPS(tmp_path)
+
 
 def test_dataset_pair_geometry_and_repeatable_prefetch(tmp_path):
-    root,receipt,rows=dataset(tmp_path)
-    pairs=CampaignPairs(root,rows[:4],8,8,123,True)
-    for mode in ('direct','two_step'):
-        low,base,high=pairs[0,0,mode]
-        assert low.shape==(3,8,8) and high.shape==base.shape==(3,64,64)
-        assert torch.equal(low,pairs[0,0,mode][0])
-    first=list(training_loader(pairs,2,0,2,1,0));resumed=list(training_loader(pairs,2,1,2,1,0))
-    assert all(torch.equal(a,b) for ra,rb in zip(first[2:],resumed) for a,b in zip(ra,rb))
+    root, receipt, rows = dataset(tmp_path)
+    pairs = CampaignPairs(root, rows[:4], 8, 8, 123, True)
+    for mode in ("direct", "two_step"):
+        low, base, high = pairs[0, 0, mode]
+        assert low.shape == (3, 8, 8) and high.shape == base.shape == (3, 64, 64)
+        assert torch.equal(low, pairs[0, 0, mode][0])
+    first = list(training_loader(pairs, 2, 0, 2, 1, 0))
+    resumed = list(training_loader(pairs, 2, 1, 2, 1, 0))
+    assert all(
+        torch.equal(a, b) for ra, rb in zip(first[2:], resumed) for a, b in zip(ra, rb)
+    )
 
-@pytest.mark.parametrize('objective',['pixel','perceptual','gan'])
-def test_exact_cpu_resume_includes_both_optimizers(tmp_path,objective):
-    root,receipt,_=dataset(tmp_path);vgg=tmp_path/'asset';vgg.write_bytes(b'fixture')
-    cfg=config(objective)
-    assert run(cfg,root,receipt,tmp_path/'whole',vgg,device='cpu',features_factory=TestFeatures,metrics_factory=TestFeatures)==0
-    assert run(cfg,root,receipt,tmp_path/'split',vgg,device='cpu',stop_after_updates=1,features_factory=TestFeatures,metrics_factory=TestFeatures)==75
-    assert run(cfg,root,receipt,tmp_path/'split',vgg,device='cpu',features_factory=TestFeatures,metrics_factory=TestFeatures)==0
-    whole=torch.load(tmp_path/'whole/last.pt',weights_only=True);split=torch.load(tmp_path/'split/last.pt',weights_only=True)
-    for label in ('model','ema','discriminator'):
+
+@pytest.mark.parametrize("objective", ["pixel", "perceptual", "gan"])
+def test_exact_cpu_resume_includes_both_optimizers(tmp_path, objective):
+    root, receipt, _ = dataset(tmp_path)
+    vgg = tmp_path / "asset"
+    vgg.write_bytes(b"fixture")
+    cfg = config(objective)
+    assert (
+        run(
+            cfg,
+            root,
+            receipt,
+            tmp_path / "whole",
+            vgg,
+            device="cpu",
+            features_factory=TestFeatures,
+            metrics_factory=TestFeatures,
+        )
+        == 0
+    )
+    assert (
+        run(
+            cfg,
+            root,
+            receipt,
+            tmp_path / "split",
+            vgg,
+            device="cpu",
+            stop_after_updates=1,
+            features_factory=TestFeatures,
+            metrics_factory=TestFeatures,
+        )
+        == 75
+    )
+    assert (
+        run(
+            cfg,
+            root,
+            receipt,
+            tmp_path / "split",
+            vgg,
+            device="cpu",
+            features_factory=TestFeatures,
+            metrics_factory=TestFeatures,
+        )
+        == 0
+    )
+    whole = torch.load(tmp_path / "whole/last.pt", weights_only=True)
+    split = torch.load(tmp_path / "split/last.pt", weights_only=True)
+    for label in ("model", "ema", "discriminator"):
         if whole[label] is not None:
-            assert all(torch.equal(v,split[label][k]) for k,v in whole[label].items())
-    assert whole['state']['history']==split['state']['history']
-    assert whole['state']['step']==4
-    with zipfile.ZipFile(tmp_path/'split/metrics_only.zip') as archive:
-        text=archive.read('metrics.json').decode()
-        assert str(tmp_path) not in text and 'sha256' not in text
-        assert json.loads(text)['objective']==objective
-    with pytest.raises(ValueError,match='identity'):
-        run({**cfg,'learning_rate':.1},root,receipt,tmp_path/'split',vgg,device='cpu',features_factory=TestFeatures,metrics_factory=TestFeatures)
+            assert all(torch.equal(v, split[label][k]) for k, v in whole[label].items())
+    assert whole["state"]["history"] == split["state"]["history"]
+    assert whole["state"]["step"] == 4
+    with zipfile.ZipFile(tmp_path / "split/metrics_only.zip") as archive:
+        text = archive.read("metrics.json").decode()
+        assert str(tmp_path) not in text and "sha256" not in text
+        assert json.loads(text)["objective"] == objective
+    with pytest.raises(ValueError, match="identity"):
+        run(
+            {**cfg, "learning_rate": 0.1},
+            root,
+            receipt,
+            tmp_path / "split",
+            vgg,
+            device="cpu",
+            features_factory=TestFeatures,
+            metrics_factory=TestFeatures,
+        )
+
 
 def test_warm_ready_and_extension(tmp_path):
-    root,receipt,_=dataset(tmp_path);vgg=tmp_path/'asset';vgg.write_bytes(b'test')
-    cfg=config('pixel','warm')
-    run(cfg,root,receipt,tmp_path/'warm',vgg,device='cpu',features_factory=TestFeatures,metrics_factory=TestFeatures)
-    assert (tmp_path/'warm/ready.pt').exists()
-    (tmp_path/'warm/ready.pt').unlink()
-    run(cfg,root,receipt,tmp_path/'warm',vgg,device='cpu',features_factory=TestFeatures,metrics_factory=TestFeatures)
-    assert (tmp_path/'warm/ready.pt').exists()
-    cfg=config('gan')
-    run(cfg,root,receipt,tmp_path/'gan',vgg,device='cpu',features_factory=TestFeatures,metrics_factory=TestFeatures)
-    run(cfg,root,receipt,tmp_path/'gan',vgg,device='cpu',until_epoch=3,features_factory=TestFeatures,metrics_factory=TestFeatures)
-    assert torch.load(tmp_path/'gan/last.pt',weights_only=True)['state']['step']==6
+    root, receipt, _ = dataset(tmp_path)
+    vgg = tmp_path / "asset"
+    vgg.write_bytes(b"test")
+    cfg = config("pixel", "warm")
+    run(
+        cfg,
+        root,
+        receipt,
+        tmp_path / "warm",
+        vgg,
+        device="cpu",
+        features_factory=TestFeatures,
+        metrics_factory=TestFeatures,
+    )
+    assert (tmp_path / "warm/ready.pt").exists()
+    (tmp_path / "warm/ready.pt").unlink()
+    run(
+        cfg,
+        root,
+        receipt,
+        tmp_path / "warm",
+        vgg,
+        device="cpu",
+        features_factory=TestFeatures,
+        metrics_factory=TestFeatures,
+    )
+    assert (tmp_path / "warm/ready.pt").exists()
+    cfg = config("gan")
+    run(
+        cfg,
+        root,
+        receipt,
+        tmp_path / "gan",
+        vgg,
+        device="cpu",
+        features_factory=TestFeatures,
+        metrics_factory=TestFeatures,
+    )
+    run(
+        cfg,
+        root,
+        receipt,
+        tmp_path / "gan",
+        vgg,
+        device="cpu",
+        until_epoch=3,
+        features_factory=TestFeatures,
+        metrics_factory=TestFeatures,
+    )
+    assert torch.load(tmp_path / "gan/last.pt", weights_only=True)["state"]["step"] == 6
 
 
 def test_update_schedule_and_adaptive_preparation_without_epoch_cap(tmp_path):
-    root,receipt,_=dataset(tmp_path);vgg=tmp_path/'asset';vgg.write_bytes(b'test')
-    cfg={**config('gan'),'schedule_epochs':None,'total_updates':4}
-    run(cfg,root,receipt,tmp_path/'objective',vgg,device='cpu',features_factory=TestFeatures,metrics_factory=TestFeatures)
-    state=torch.load(tmp_path/'objective/last.pt',weights_only=True)['state']
-    assert state['step']==4 and state['status']=='schedule_complete'
+    root, receipt, _ = dataset(tmp_path)
+    vgg = tmp_path / "asset"
+    vgg.write_bytes(b"test")
+    cfg = {**config("gan"), "schedule_epochs": None, "total_updates": 4}
+    run(
+        cfg,
+        root,
+        receipt,
+        tmp_path / "objective",
+        vgg,
+        device="cpu",
+        features_factory=TestFeatures,
+        metrics_factory=TestFeatures,
+    )
+    state = torch.load(tmp_path / "objective/last.pt", weights_only=True)["state"]
+    assert state["step"] == 4 and state["status"] == "schedule_complete"
     # a deliberately impossible improvement threshold exercises patience at the LR floor
-    cfg={**config('pixel','warm'),'schedule_epochs':None,'plateau_patience':1,
-         'minimum_warm_epochs':1,'relative_improvement':1.,'minimum_learning_rate':DEFAULTS['learning_rate']}
-    run(cfg,root,receipt,tmp_path/'preparation',vgg,device='cpu',features_factory=TestFeatures,metrics_factory=TestFeatures)
-    state=torch.load(tmp_path/'preparation/last.pt',weights_only=True)['state']
-    assert state['epoch']==1 and state['status']=='warm_plateau'
-    assert (tmp_path/'preparation/ready.pt').exists()
+    cfg = {
+        **config("pixel", "warm"),
+        "schedule_epochs": None,
+        "plateau_patience": 1,
+        "minimum_warm_epochs": 1,
+        "relative_improvement": 1.0,
+        "minimum_learning_rate": DEFAULTS["learning_rate"],
+    }
+    run(
+        cfg,
+        root,
+        receipt,
+        tmp_path / "preparation",
+        vgg,
+        device="cpu",
+        features_factory=TestFeatures,
+        metrics_factory=TestFeatures,
+    )
+    state = torch.load(tmp_path / "preparation/last.pt", weights_only=True)["state"]
+    assert state["epoch"] == 1 and state["status"] == "warm_plateau"
+    assert (tmp_path / "preparation/ready.pt").exists()
+
 
 def test_audit_rejects_test_members_and_changed_files(tmp_path):
     from tinysr.training.campaign_data import checked_rows
-    root,receipt,rows=dataset(tmp_path);(root/rows[0]['path']).touch()
-    with pytest.raises(ValueError,match='changed'): checked_rows(root,receipt)
-    doc=json.loads((root/'pairs.json').read_text());doc['rows'][0]['split']='test'
-    (root/'pairs.json').write_text(json.dumps(doc))
-    with pytest.raises(ValueError): audit(root,tmp_path/'new',tmp_path/'members.json')
+
+    root, receipt, rows = dataset(tmp_path)
+    (root / rows[0]["path"]).touch()
+    with pytest.raises(ValueError, match="changed"):
+        checked_rows(root, receipt)
+    doc = json.loads((root / "pairs.json").read_text())
+    doc["rows"][0]["split"] = "test"
+    (root / "pairs.json").write_text(json.dumps(doc))
+    with pytest.raises(ValueError):
+        audit(root, tmp_path / "new", tmp_path / "members.json")
+
 
 def test_full_output_review_preserves_sizes(tmp_path):
     from tinysr.camera.alignment import crop_from_rectangle
-    for scale in (3,8):
-        cfg={'architecture':'residual','channels':4,'blocks':1,'scale':scale,'input_size':128}
-        checkpoint=tmp_path/f'model{scale}.pt'
-        torch.save({'model_config':cfg,'model_state':generator(cfg).state_dict()},checkpoint)
-        source=Image.new('RGB',(128,128),(80,90,100))
-        sheet,output=selected_review(source,crop_from_rectangle((0,0,128,128)),checkpoint,tmp_path/f'review{scale}','cpu')
-        folder=output/'local_only/sample_001'
-        if scale==8:
-            assert Image.open(folder/'native_8x_model.png').size==(1024,1024)
-            assert Image.open(folder/'reduced_2_then_8x_model.png').size==(512,512)
-        else: assert Image.open(folder/'recover_3x_model.png').size==(126,126)
-        with zipfile.ZipFile(output/'metrics_only.zip') as archive:
-            rows=json.loads(archive.read('metrics.json'))['samples']
-            assert all(r['has_hr_reference']==(scale==3) for r in rows)
+
+    for scale in (3, 8):
+        cfg = {
+            "architecture": "residual",
+            "channels": 4,
+            "blocks": 1,
+            "scale": scale,
+            "input_size": 128,
+        }
+        checkpoint = tmp_path / f"model{scale}.pt"
+        torch.save(
+            {"model_config": cfg, "model_state": generator(cfg).state_dict()},
+            checkpoint,
+        )
+        source = Image.new("RGB", (128, 128), (80, 90, 100))
+        sheet, output = selected_review(
+            source,
+            crop_from_rectangle((0, 0, 128, 128)),
+            checkpoint,
+            tmp_path / f"review{scale}",
+            "cpu",
+        )
+        folder = output / "local_only/sample_001"
+        if scale == 8:
+            assert Image.open(folder / "native_8x_model.png").size == (1024, 1024)
+            assert Image.open(folder / "reduced_2_then_8x_model.png").size == (512, 512)
+        else:
+            assert Image.open(folder / "recover_3x_model.png").size == (126, 126)
+        with zipfile.ZipFile(output / "metrics_only.zip") as archive:
+            rows = json.loads(archive.read("metrics.json"))["samples"]
+            assert all(r["has_hr_reference"] == (scale == 3) for r in rows)
 
 
 def test_full_output_crop_does_not_force_legacy_eight_pixel_alignment():
     from tinysr.camera.alignment import crop_from_rectangle
     from tinysr.evaluation.reconstruction import reference_crop
-    image=Image.new('RGB',(130,130));crop=crop_from_rectangle((0,0,130,130))
-    assert reference_crop(image,crop)[0].size==(128,128)
-    assert reference_crop(image,crop,multiple=1)[0].size==(130,130)
+
+    image = Image.new("RGB", (130, 130))
+    crop = crop_from_rectangle((0, 0, 130, 130))
+    assert reference_crop(image, crop)[0].size == (128, 128)
+    assert reference_crop(image, crop, multiple=1)[0].size == (130, 130)
+
 
 def test_vgg_fixed_features_and_input_gradients(tmp_path):
     # generated weights verify feature plumbing, not pretrained perceptual quality
-    layers=[];previous=3
-    for channels in (64,64,'pool',128,128,'pool',256,256,256,256,'pool',512,512,512,512,'pool',512,512,512,512):
-        if channels=='pool': layers.append(torch.nn.MaxPool2d(2))
+    layers = []
+    previous = 3
+    for channels in (
+        64,
+        64,
+        "pool",
+        128,
+        128,
+        "pool",
+        256,
+        256,
+        256,
+        256,
+        "pool",
+        512,
+        512,
+        512,
+        512,
+        "pool",
+        512,
+        512,
+        512,
+        512,
+    ):
+        if channels == "pool":
+            layers.append(torch.nn.MaxPool2d(2))
         else:
-            layers.extend((torch.nn.Conv2d(previous,channels,3,padding=1),torch.nn.ReLU(inplace=False)));previous=channels
-    weights=torch.nn.Sequential(*layers[:35]).state_dict()
-    path=tmp_path/'vgg.pth';torch.save({'features.'+k:v for k,v in weights.items()},path)
-    features=VGGFeatures(path,verify=False)
-    a=torch.rand(1,3,16,16,requires_grad=True);b=torch.rand_like(a)
-    features.distance(a,b).backward()
-    assert a.grad.abs().sum()>0
+            layers.extend(
+                (
+                    torch.nn.Conv2d(previous, channels, 3, padding=1),
+                    torch.nn.ReLU(inplace=False),
+                )
+            )
+            previous = channels
+    weights = torch.nn.Sequential(*layers[:35]).state_dict()
+    path = tmp_path / "vgg.pth"
+    torch.save({"features." + k: v for k, v in weights.items()}, path)
+    features = VGGFeatures(path, verify=False)
+    a = torch.rand(1, 3, 16, 16, requires_grad=True)
+    b = torch.rand_like(a)
+    features.distance(a, b).backward()
+    assert a.grad.abs().sum() > 0
     assert all(not p.requires_grad and p.grad is None for p in features.parameters())
-    with pytest.raises(ValueError): VGGFeatures(path)
+    with pytest.raises(ValueError):
+        VGGFeatures(path)
 
-def test_slurm_long_limit_and_dependencies(tmp_path,monkeypatch):
-    path=tmp_path/'plan';make_plan(path)
-    for name in ('data','audit','vgg','original'): (tmp_path/name).write_bytes(b'fixture')
+
+def test_slurm_long_limit_and_dependencies(tmp_path, monkeypatch):
+    path = tmp_path / "plan"
+    make_plan(path)
+    for name in ("data", "audit", "vgg", "original"):
+        (tmp_path / name).write_bytes(b"fixture")
     from tinysr.training.campaign_metrics import ASSETS
-    for name in ASSETS:(tmp_path/name).write_bytes(b'fixture')
-    (tmp_path/'preflight').mkdir()
-    (tmp_path/'preflight/preflight.json').write_text(json.dumps({'schema':'tinysr.campaign_preflight.v1','device':'cuda','plan_sha256':sha256(path),'vgg_sha256':sha256(tmp_path/'vgg'),
-        'metric_assets':{name:sha256(tmp_path/name) for name in ASSETS}}))
-    commands=[]
-    monkeypatch.setattr(subprocess,'run',lambda *a,**k:None)
-    def launch(command,**kwargs): commands.append(command);return str(100+len(commands))+'\n'
-    monkeypatch.setattr(subprocess,'check_output',launch)
-    jobs=submit(path,tmp_path/'runs',*(tmp_path/n for n in ('data','audit','vgg','original')))
-    assert len(jobs)==19
-    assert all('--time=5-00:00:00' in c and '--signal=B:USR1@180' in c for c in commands)
-    small=[c for c in commands if any(x.startswith('--job-name=sr-small_3_') for x in c)]
-    assert all('--dependency=afterok:'+jobs['warm_small_3'] in c for c in small)
-    submit(path,tmp_path/'runs',*(tmp_path/n for n in ('data','audit','vgg','original')))
-    assert len(commands)==19
+
+    for name in ASSETS:
+        (tmp_path / name).write_bytes(b"fixture")
+    (tmp_path / "preflight").mkdir()
+    (tmp_path / "preflight/preflight.json").write_text(
+        json.dumps(
+            {
+                "schema": "tinysr.campaign_preflight.v1",
+                "device": "cuda",
+                "plan_sha256": sha256(path),
+                "vgg_sha256": sha256(tmp_path / "vgg"),
+                "metric_assets": {name: sha256(tmp_path / name) for name in ASSETS},
+            }
+        )
+    )
+    commands = []
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: None)
+
+    def launch(command, **kwargs):
+        commands.append(command)
+        return str(100 + len(commands)) + "\n"
+
+    monkeypatch.setattr(subprocess, "check_output", launch)
+    jobs = submit(
+        path,
+        tmp_path / "runs",
+        *(tmp_path / n for n in ("data", "audit", "vgg", "original")),
+    )
+    assert len(jobs) == 19
+    assert all(
+        "--time=5-00:00:00" in c and "--signal=B:USR1@180" in c for c in commands
+    )
+    small = [
+        c for c in commands if any(x.startswith("--job-name=sr-small_3_") for x in c)
+    ]
+    assert all("--dependency=afterok:" + jobs["warm_small_3"] in c for c in small)
+    submit(
+        path,
+        tmp_path / "runs",
+        *(tmp_path / n for n in ("data", "audit", "vgg", "original")),
+    )
+    assert len(commands) == 19
 
 
-def test_validation_pause_resumes_without_repeating_training(tmp_path,monkeypatch):
+def test_validation_pause_resumes_without_repeating_training(tmp_path, monkeypatch):
     from tinysr.training import campaign_engine as engine
-    root,receipt,_=dataset(tmp_path);vgg=tmp_path/'asset';vgg.write_bytes(b'fixture')
-    cfg=config('gan')
-    run(cfg,root,receipt,tmp_path/'whole',vgg,device='cpu',features_factory=TestFeatures,metrics_factory=TestFeatures)
-    original=engine.evaluate
-    calls=[]
+
+    root, receipt, _ = dataset(tmp_path)
+    vgg = tmp_path / "asset"
+    vgg.write_bytes(b"fixture")
+    cfg = config("gan")
+    run(
+        cfg,
+        root,
+        receipt,
+        tmp_path / "whole",
+        vgg,
+        device="cpu",
+        features_factory=TestFeatures,
+        metrics_factory=TestFeatures,
+    )
+    original = engine.evaluate
+    calls = []
+
     def interrupt(*args):
         calls.append(1)
-        if len(calls)==2:
+        if len(calls) == 2:
             args[-1].set()
             return None
         return original(*args)
-    monkeypatch.setattr(engine,'evaluate',interrupt)
-    assert run(cfg,root,receipt,tmp_path/'split',vgg,device='cpu',features_factory=TestFeatures,metrics_factory=TestFeatures)==75
-    saved=torch.load(tmp_path/'split/last.pt',weights_only=True)
-    assert saved['state']['step']==2 and saved['state']['epoch']==0
-    monkeypatch.setattr(engine,'evaluate',original)
-    run(cfg,root,receipt,tmp_path/'split',vgg,device='cpu',features_factory=TestFeatures,metrics_factory=TestFeatures)
-    a=torch.load(tmp_path/'whole/last.pt',weights_only=True);b=torch.load(tmp_path/'split/last.pt',weights_only=True)
-    assert a['state']['history']==b['state']['history']
-    assert all(torch.equal(v,b['model'][k]) for k,v in a['model'].items())
+
+    monkeypatch.setattr(engine, "evaluate", interrupt)
+    assert (
+        run(
+            cfg,
+            root,
+            receipt,
+            tmp_path / "split",
+            vgg,
+            device="cpu",
+            features_factory=TestFeatures,
+            metrics_factory=TestFeatures,
+        )
+        == 75
+    )
+    saved = torch.load(tmp_path / "split/last.pt", weights_only=True)
+    assert saved["state"]["step"] == 2 and saved["state"]["epoch"] == 0
+    monkeypatch.setattr(engine, "evaluate", original)
+    run(
+        cfg,
+        root,
+        receipt,
+        tmp_path / "split",
+        vgg,
+        device="cpu",
+        features_factory=TestFeatures,
+        metrics_factory=TestFeatures,
+    )
+    a = torch.load(tmp_path / "whole/last.pt", weights_only=True)
+    b = torch.load(tmp_path / "split/last.pt", weights_only=True)
+    assert a["state"]["history"] == b["state"]["history"]
+    assert all(torch.equal(v, b["model"][k]) for k, v in a["model"].items())
 
 
 def test_worker_forwards_warning_and_requeues_same_job(tmp_path):
-    import os,signal,time
-    if not hasattr(signal,'SIGUSR1'):
-        pytest.skip('POSIX signal contract')
-    python=tmp_path/'python'
-    python.write_text('#!/usr/bin/env python3\nimport signal,sys,time,os\nfrom pathlib import Path\nsignal.signal(signal.SIGUSR1,lambda *a:sys.exit(75))\nPath("ready").write_text(str(os.getpid()))\nwhile True:time.sleep(.01)\n')
+    import os, signal, time
+
+    if not hasattr(signal, "SIGUSR1"):
+        pytest.skip("POSIX signal contract")
+    python = tmp_path / "python"
+    python.write_text(
+        '#!/usr/bin/env python3\nimport signal,sys,time,os\nfrom pathlib import Path\nsignal.signal(signal.SIGUSR1,lambda *a:sys.exit(75))\nPath("ready").write_text(str(os.getpid()))\nwhile True:time.sleep(.01)\n'
+    )
     python.chmod(0o755)
-    control=tmp_path/'scontrol';control.write_text('#!/bin/bash\nprintf "%s\\n" "$*" > requeued\n');control.chmod(0o755)
-    script=Path('scripts/campaign.slurm').resolve()
-    process=subprocess.Popen(['bash',str(script),'plan','node','root','data','audit','vgg','original'],cwd=tmp_path,
-        env={**os.environ,'TINYSR_PYTHON':str(python),'SLURM_JOB_ID':'12345','PATH':str(tmp_path)+':'+os.environ['PATH']},stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+    control = tmp_path / "scontrol"
+    control.write_text('#!/bin/bash\nprintf "%s\\n" "$*" > requeued\n')
+    control.chmod(0o755)
+    script = Path("scripts/campaign.slurm").resolve()
+    process = subprocess.Popen(
+        [
+            "bash",
+            str(script),
+            "plan",
+            "node",
+            "root",
+            "data",
+            "audit",
+            "vgg",
+            "original",
+        ],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "TINYSR_PYTHON": str(python),
+            "SLURM_JOB_ID": "12345",
+            "PATH": str(tmp_path) + ":" + os.environ["PATH"],
+        },
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
     try:
-        deadline=time.monotonic()+5
-        while not (tmp_path/'ready').exists() and time.monotonic()<deadline: time.sleep(.01)
-        assert (tmp_path/'ready').exists()
+        deadline = time.monotonic() + 5
+        while not (tmp_path / "ready").exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert (tmp_path / "ready").exists()
         process.send_signal(signal.SIGUSR1)
-        stdout,stderr=process.communicate(timeout=5)
-        assert process.returncode==0,(stdout,stderr)
-        assert (tmp_path/'requeued').read_text().strip()=='requeue 12345'
+        stdout, stderr = process.communicate(timeout=5)
+        assert process.returncode == 0, (stdout, stderr)
+        assert (tmp_path / "requeued").read_text().strip() == "requeue 12345"
     finally:
-        if process.poll() is None:process.kill();process.wait()
-        if (tmp_path/'ready').exists():
-            try:os.kill(int((tmp_path/'ready').read_text()),signal.SIGKILL)
-            except ProcessLookupError:pass
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        if (tmp_path / "ready").exists():
+            try:
+                os.kill(int((tmp_path / "ready").read_text()), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
 
-def test_manual_stop_is_saved_without_requesting_requeue(tmp_path,monkeypatch):
+def test_manual_stop_is_saved_without_requesting_requeue(tmp_path, monkeypatch):
     import signal
     from tinysr.training import campaign_engine as engine
-    root,receipt,_=dataset(tmp_path);vgg=tmp_path/'asset';vgg.write_bytes(b'fixture')
+
+    root, receipt, _ = dataset(tmp_path)
+    vgg = tmp_path / "asset"
+    vgg.write_bytes(b"fixture")
+
     def interrupt(*args):
         # raise locally so Windows runs the handler instead of terminating pytest
         signal.raise_signal(signal.SIGINT)
         return None
-    monkeypatch.setattr(engine,'evaluate',interrupt)
-    assert run(config(),root,receipt,tmp_path/'paused',vgg,device='cpu',features_factory=TestFeatures,metrics_factory=TestFeatures)==130
-    assert (tmp_path/'paused/last.pt').exists()
+
+    monkeypatch.setattr(engine, "evaluate", interrupt)
+    assert (
+        run(
+            config(),
+            root,
+            receipt,
+            tmp_path / "paused",
+            vgg,
+            device="cpu",
+            features_factory=TestFeatures,
+            metrics_factory=TestFeatures,
+        )
+        == 130
+    )
+    assert (tmp_path / "paused/last.pt").exists()

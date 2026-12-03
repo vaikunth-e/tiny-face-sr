@@ -5,7 +5,6 @@ import itertools
 import json
 import random
 import subprocess
-import sys
 import time
 import zipfile
 from functools import wraps
@@ -17,7 +16,7 @@ from PIL import Image
 from tinysr.common.io import sha256, write_json
 from tinysr.evaluation.compare import load_scenes, resolve, comparison_sheet
 from tinysr.evaluation.references import compose_rgb
-from tinysr.models.quality import CANDIDATES, EXTERNALS, HatRGB
+from tinysr.models.quality import CANDIDATES, EXTERNALS
 from tinysr.models.references import ReferenceRGB
 
 CRITERIA = ("preference", "fine_detail_preference", "source_consistency_preference")
@@ -28,6 +27,7 @@ def _exclusive(function):
 
     @wraps(function)
     def wrapped(output, *args, **kwargs):
+        """Hold the run lock through inference or review and remove it on failure"""
         lock = Path(output) / "screen.lock"
         with lock.open("x", encoding="utf-8") as stream:
             stream.write("active operation\n")
@@ -40,6 +40,7 @@ def _exclusive(function):
 
 
 def _read(path):
+    """Read a UTF-8 local report without changing its fields"""
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
@@ -161,7 +162,7 @@ def _external(name, config, source, roi, attempt):
         "checkpoint_sha256": sha256(checkpoint),
         "file_bytes": checkpoint.stat().st_size,
         "upstream_revision": revision,
-        "precision": "fp32" if kind == "codeformer" else "mixed",
+        "precision": "fp32",
         "semantics": "direct_rgb",
         "scope": kind,
     }
@@ -175,48 +176,12 @@ def _external(name, config, source, roi, attempt):
         "prediction": str(attempt / "prediction.png"),
         "stats": str(attempt / "stats.json"),
     }
-    if kind == "supir":
-        import yaml
-
-        template = root / "options/SUPIR_v0.yaml"
-        settings = yaml.safe_load(template.read_text(encoding="utf-8"))
-        # replace only checkpoint locations, keeping upstream architecture and sampler settings
-        settings["SDXL_CKPT"] = str(Path(profile["base_checkpoint"]).resolve())
-        settings["SUPIR_CKPT_Q"] = str(checkpoint)
-        settings["SUPIR_CKPT_F"] = str(checkpoint)
-        option = attempt / "supir.yaml"
-        option.write_text(yaml.safe_dump(settings), encoding="utf-8")
-        request["configuration"] = str(option)
-        request["base_checkpoint"] = settings["SDXL_CKPT"]
-        meta["base_checkpoint_sha256"] = sha256(settings["SDXL_CKPT"])
-        from tinysr.models.downloads import SDXL_BASE, SUPIR_Q
-
-        if (
-            meta["base_checkpoint_sha256"] != SDXL_BASE["sha256"]
-            or meta["checkpoint_sha256"] != SUPIR_Q["sha256"]
-        ):
-            raise ValueError(
-                "SUPIR profile differs from the pinned checkpoint identities"
-            )
-        meta["text_encoder_initialization"] = "sdxl_base"
-        meta.update(
-            {
-                "seed": 1234,
-                "steps": 50,
-                "captioning": False,
-                "positive_prompt": "a natural photograph",
-                "control_scale": 1.0,
-            }
-        )
-    else:
-        # detector and parser weights are part of the face restoration pipeline identity
-        auxiliaries = sorted((root / "weights/facelib").glob("*.pth"))
-        if not auxiliaries:
-            raise FileNotFoundError(
-                "Download CodeFormer facelib weights before inference"
-            )
-        meta["auxiliary_sha256"] = {p.name: sha256(p) for p in auxiliaries}
-        meta["fidelity"] = CANDIDATES[name]["fidelity"]
+    # detector and parser weights are part of the face restoration pipeline identity
+    auxiliaries = sorted((root / "weights/facelib").glob("*.pth"))
+    if not auxiliaries:
+        raise FileNotFoundError("Download CodeFormer facelib weights before inference")
+    meta["auxiliary_sha256"] = {p.name: sha256(p) for p in auxiliaries}
+    meta["fidelity"] = CANDIDATES[name]["fidelity"]
     write_json(attempt / "request.json", request)
     write_json(attempt / "identity.json", meta)
     command = [
@@ -234,16 +199,12 @@ def _external(name, config, source, roi, attempt):
         prediction = np.asarray(im.convert("RGB")).copy()
     stats = _read(attempt / "stats.json")
     meta["parameters"] = stats.pop("parameters")
-    if "text_encoder_tensors_loaded" in stats:
-        meta["text_encoder_tensors_loaded"] = stats.pop("text_encoder_tensors_loaded")
     stats["process_wall_ms"] = (time.perf_counter() - begin) * 1000
     return prediction, stats, meta
 
 
 @_exclusive
-def run_screen(
-    output, weights, reference_cache, device="cuda", models=None, external=None
-):
+def run_screen(output, reference_cache, device="cuda", models=None, external=None):
     """Resume unfinished candidates while preserving completed predictions and failed attempts"""
     import torch
 
@@ -279,8 +240,6 @@ def run_screen(
             kind = CANDIDATES[name]["kind"]
             if kind == "rrdb":
                 adapter = ReferenceRGB(name, reference_cache, device, "fp32")
-            elif kind == "hat":
-                adapter = HatRGB(name, weights, device, "fp32")
             elif device != "cuda":
                 raise ValueError("External quality profiles require explicit cuda")
             for index, row in enumerate(data["scenes"], 1):

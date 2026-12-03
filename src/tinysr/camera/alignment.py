@@ -17,14 +17,21 @@ class FaceCrop:
     method: str
 
     def __post_init__(self):
-        if not np.isfinite((*self.center, *self.axis)).all() or np.hypot(*self.axis) < 1:
-            raise ValueError("Face crop must have finite coordinates and side at least two pixels")
+        if (
+            not np.isfinite((*self.center, *self.axis)).all()
+            or np.hypot(*self.axis) < 1
+        ):
+            raise ValueError(
+                "Face crop must have finite coordinates and side at least two pixels"
+            )
 
     def corners(self):
         """Return source coordinates in top-left, top-right, bottom-right order"""
         center, x = np.asarray(self.center), np.asarray(self.axis)
         y = np.array([-x[1], x[0]])
-        return np.array([center - x - y, center + x - y, center + x + y, center - x + y])
+        return np.array(
+            [center - x - y, center + x - y, center + x + y, center - x + y]
+        )
 
     def source_to_crop(self, size=64):
         """Map source pixel centers into a square image with the chosen sample count"""
@@ -42,7 +49,10 @@ class FaceCrop:
         cv2 = cv_backend()
         pixels = np.asarray(source.convert("RGB"))
         crop = cv2.warpAffine(
-            pixels, self.source_to_crop(size), (size, size), flags=cv2.INTER_CUBIC,
+            pixels,
+            self.source_to_crop(size),
+            (size, size),
+            flags=cv2.INTER_CUBIC,
             borderMode=cv2.BORDER_REFLECT_101,
         )
         return Image.fromarray(crop)
@@ -74,7 +84,9 @@ def crop_from_rectangle(roi):
     x, y, w, h = map(float, roi)
     if not np.isfinite((x, y, w, h)).all() or min(w, h) <= 0:
         raise ValueError("Manual face rectangle must have positive finite dimensions")
-    return FaceCrop((x + (w - 1) / 2, y + (h - 1) / 2), (max(w, h) / 2, 0), "manual_square")
+    return FaceCrop(
+        (x + (w - 1) / 2, y + (h - 1) / 2), (max(w, h) / 2, 0), "manual_square"
+    )
 
 
 def pixel_aligned_crop(crop):
@@ -82,8 +94,11 @@ def pixel_aligned_crop(crop):
     side = max(2, int(np.floor(2 * np.hypot(*crop.axis) + 0.5)))
     # integer boundaries require an integer or half-integer pixel-center midpoint
     left, top = np.floor(np.asarray(crop.center) - (side - 1) / 2 + 0.5).astype(int)
-    return FaceCrop((float(left + (side - 1) / 2), float(top + (side - 1) / 2)),
-                    (side / 2, 0.0), "pixel_square")
+    return FaceCrop(
+        (float(left + (side - 1) / 2), float(top + (side - 1) / 2)),
+        (side / 2, 0.0),
+        "pixel_square",
+    )
 
 
 def compose_aligned(source, crop, predict, *, size=64, scale=4):
@@ -108,9 +123,18 @@ def compose_aligned(source, crop, predict, *, size=64, scale=4):
     inverse[:, :2] *= scale
     inverse[:, 2] = inverse[:, 2] * scale + (scale - 1) / 2
     correction = cv2.warpAffine(
-        residual * alpha[..., None] * 255, inverse, (320 * scale, 240 * scale),
-        flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT,
+        residual * alpha[..., None] * 255,
+        inverse,
+        (320 * scale, 240 * scale),
+        flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_CONSTANT,
     )
-    base = np.asarray(source.convert("RGB").resize((320 * scale, 240 * scale), Image.Resampling.BICUBIC))
-    output = np.clip(np.floor(base.astype(np.float32) + correction + 0.5), 0, 255).astype(np.uint8)
+    base = np.asarray(
+        source.convert("RGB").resize(
+            (320 * scale, 240 * scale), Image.Resampling.BICUBIC
+        )
+    )
+    output = np.clip(
+        np.floor(base.astype(np.float32) + correction + 0.5), 0, 255
+    ).astype(np.uint8)
     return Image.fromarray(output)
