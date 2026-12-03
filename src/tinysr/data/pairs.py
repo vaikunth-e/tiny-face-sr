@@ -87,6 +87,7 @@ class Pairs:
         base = low.resize(high.size, Image.Resampling.BICUBIC)
 
         def tensor(image):
+            """Convert byte RGB HWC into normalized floating-point CHW"""
             return (
                 torch.from_numpy(np.asarray(image).transpose(2, 0, 1).copy()).float()
                 / 255

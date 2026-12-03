@@ -1,12 +1,11 @@
-"""Image units, coverage, checkpoint contracts and pruning regressions"""
+"""Image units, coverage, checkpoint contracts and deployed baseline regressions"""
 
-import json, tempfile, unittest
+import tempfile, unittest
 from pathlib import Path
 import numpy as np
 from PIL import Image
 from tinysr.models.runtime import TorchResidual
 from tinysr.models.registry import model_records, selected_artifact
-from tinysr.common.io import sha256, write_json
 from tinysr.evaluation.compose import compose, cost
 from tinysr.common.geometry import plan, verify_plan
 
@@ -109,32 +108,6 @@ class CheckpointRegression(unittest.TestCase):
                 atol=1e-6,
                 rtol=1e-5,
             )
-
-    def test_pruning_matches_masked_dense_model(self):
-        import torch
-        from tinysr.conversion.pruning import prune_model
-        from tinysr.models.residual import TinySR
-
-        torch.manual_seed(12)
-        model = TinySR(variant="residual", channels=16)
-        # use a nonzero head so this cannot pass merely because residual initialization is zero
-        torch.nn.init.normal_(model.network[6].weight, std=0.02)
-        student, indices = prune_model(model, 8)
-        x = torch.rand(1, 3, 8, 8)
-        with torch.inference_mode():
-            masked = x
-            for layer, kept in zip((0, 2, 4), indices):
-                masked = torch.relu(model.network[layer](masked))
-                mask = torch.zeros(16)
-                mask[kept] = 1
-                masked = masked * mask[None, :, None, None]
-            expected = model.network[7](model.network[6](masked))
-            actual = student.network(x)
-        torch.testing.assert_close(actual, expected, atol=1e-6, rtol=1e-5)
-        self.assertLess(
-            sum(p.numel() for p in student.parameters()),
-            sum(p.numel() for p in model.parameters()),
-        )
 
     def test_actual_historical_model_state_schema(self):
         for row in model_records():

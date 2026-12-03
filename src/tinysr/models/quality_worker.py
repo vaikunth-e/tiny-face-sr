@@ -29,26 +29,6 @@ def components(request):
         from facelib.utils.face_restoration_helper import FaceRestoreHelper
 
         return ARCH_REGISTRY, FaceRestoreHelper, cv2
-    if request["kind"] == "supir":
-        import types
-
-        # resolve upstream CLIP weights through their supported download path
-        locations = types.ModuleType("CKPT_PTH")
-        for key in (
-            "LLAVA_CLIP_PATH",
-            "LLAVA_MODEL_PATH",
-            "SDXL_CLIP1_PATH",
-            "SDXL_CLIP2_CKPT_PTH",
-        ):
-            setattr(locations, key, None)
-        sys.modules["CKPT_PTH"] = locations
-        from SUPIR.util import create_SUPIR_model, PIL2Tensor, Tensor2PIL, convert_dtype
-
-        from sgm.modules.diffusionmodules import sampling
-        from sgm.modules.encoders import modules
-        from SUPIR.models.SUPIR_model import SUPIRModel
-
-        return create_SUPIR_model, PIL2Tensor, Tensor2PIL, convert_dtype
     raise ValueError("Unknown external profile")
 
 
@@ -129,55 +109,6 @@ def run(request):
         )
         image = Image.fromarray(cv2.cvtColor(restored, cv2.COLOR_BGR2RGB))
         scope = "face_detection_alignment_restoration_inverse_warp"
-    elif kind == "supir":
-        create_SUPIR_model, PIL2Tensor, Tensor2PIL, convert_dtype = components(request)
-        import open_clip
-
-        # the worker also runs directly in an isolated environment without tinysr installed
-        if __package__:
-            from .supir_loading import local_openclip_weights
-        else:
-            from supir_loading import local_openclip_weights
-
-        with local_openclip_weights(
-            open_clip, request["base_checkpoint"]
-        ) as text_audit:
-            network = create_SUPIR_model(request["configuration"], SUPIR_sign="Q")
-        # keep autoencoder and text conditioning weights consistent with FP32 computation
-        network.model.half()
-        network.ae_dtype = convert_dtype("fp32")
-        network.model.dtype = convert_dtype("fp16")
-        network = network.to("cuda")
-        # captioning is deliberately disabled to avoid another model and variable prompts
-        torch.cuda.synchronize()
-        torch.cuda.reset_peak_memory_stats()
-        begin = time.perf_counter()
-        tensor, h, w = PIL2Tensor(source, upsacle=4, min_size=960)
-        tensor = tensor.unsqueeze(0).to("cuda")[:, :3]
-        with torch.inference_mode():
-            samples = network.batchify_sample(
-                tensor,
-                [""],
-                num_steps=50,
-                restoration_scale=-1,
-                s_churn=5,
-                s_noise=1.01,
-                cfg_scale=4.0,
-                control_scale=1.0,
-                seed=request["seed"],
-                num_samples=1,
-                p_p="a natural photograph",
-                n_p="painting, illustration, deformed",
-                color_fix_type="Wavelet",
-                use_linear_CFG=True,
-                use_linear_control_scale=False,
-                cfg_scale_start=1.0,
-                control_scale_start=0.0,
-            )
-        if len(samples) != 1 or not torch.isfinite(samples[0]).all():
-            raise ValueError("Invalid diffusion prediction")
-        image = Tensor2PIL(samples[0], h, w).convert("RGB")
-        scope = "diffusion_sampling_transfer_and_color_fix"
     else:
         raise ValueError("Unknown external profile")
     torch.cuda.synchronize()
@@ -188,8 +119,6 @@ def run(request):
         "peak_cuda_reserved_bytes": torch.cuda.max_memory_reserved(),
         "timing_scope_local": scope,
     }
-    if kind == "supir":
-        stats["text_encoder_tensors_loaded"] = text_audit["text_tensors_loaded"]
     if image.size != (1280, 960):
         raise ValueError("External output geometry differs from exact x4")
     image.save(request["prediction"])

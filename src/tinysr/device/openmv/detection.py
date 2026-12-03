@@ -1,5 +1,6 @@
 def face_roi_from_center(cx, cy):
     # fOMO provides centers only so this is a provisional head-size heuristic
+    # derive a clipped square from a center; this is not a detected face box
     width = height = HEAD_SIZE
     x = max(0, min(W - width, int(cx) - width // 2))
     y = max(0, min(H - height, int(cy) - height // 2))
@@ -8,9 +9,11 @@ def face_roi_from_center(cx, cy):
 
 def locate_face(frame):
     # use the same already-captured RGB565 frame as subsequent SR
+    # select the highest scoring FOMO center from the same captured frame
     detector = ml.Model("fomo_face_detection")
 
     def postprocess(m, inputs, outputs):
+        # convert class heatmap blobs into source-coordinate candidates
         n, oh, ow, oc = m.output_shape[0]
         nms = NMS(ow, oh, inputs[0].roi)
         thresholds = [(int(math.ceil(FOMO_THRESHOLD * 255)), 255)]

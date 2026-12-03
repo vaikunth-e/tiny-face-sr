@@ -1,6 +1,5 @@
 """Resume reproduces uninterrupted learning and rejects changed execution identity"""
 
-import json
 import numpy as np
 import pytest
 from PIL import Image

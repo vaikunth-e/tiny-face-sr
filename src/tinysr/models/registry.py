@@ -20,6 +20,7 @@ def project_root():
 
 
 def model_records():
+    """Return deployed baselines, excluding checkpoints reserved for training"""
     return json.loads((project_root() / "models/registry.json").read_text())["models"]
 
 
@@ -42,5 +43,10 @@ def audit():
             ),
             "semantics": r["semantics"],
         }
-        for r in model_records()
+        for r in [
+            *model_records(),
+            *json.loads((project_root() / "models/registry.json").read_text()).get(
+                "training_baselines", []
+            ),
+        ]
     ]

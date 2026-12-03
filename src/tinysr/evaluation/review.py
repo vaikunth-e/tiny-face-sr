@@ -2,7 +2,6 @@
 
 import csv
 import json
-from collections import defaultdict
 from pathlib import Path
 from tinysr.common.io import write_json
 

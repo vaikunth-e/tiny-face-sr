@@ -1,9 +1,11 @@
 def find_model():
+    # use the explicit validated model location supplied by the host
     return MODEL_PATH
 
 
 def model_sha256(path):
     # identify the installed model without transmitting any weights
+    # hash model bytes before allocating the neural runtime
     digest = uhashlib.sha256()
     with open(path, "rb") as stream_file:
         while True:
@@ -15,6 +17,7 @@ def model_sha256(path):
 
 
 def validated_model(path):
+    # require C16 geometry and input quantization before prediction
     m = ml.Model(path)
     if int(m.len) != MODEL_BYTES:
         raise RuntimeError("unexpected model file size")
@@ -29,7 +32,9 @@ def validated_model(path):
 
 def preprocess(pixels):
     # openMV inference callback expects signed int8 inputs in raw byte storage
+    # adapt unsigned RGB storage to the model input callback
     class Fill:
+        # fill the supplied tensor buffer without allocating another full image
         def __call__(self, dest, shape, dtype):
             if len(dest) != len(pixels):
                 raise RuntimeError("C16 input byte length mismatch")
@@ -40,6 +45,7 @@ def preprocess(pixels):
 
 
 def apply_tile(frame, full, model, tile, roi):
+    # apply one valid tile region to the camera-owned full image
     sx, sy, vx, vy, vw, vh = tile
     img = frame.copy(roi=(sx, sy, TILE, TILE))
     pixels = bytes(img.to_ndarray("B"))
@@ -48,6 +54,7 @@ def apply_tile(frame, full, model, tile, roi):
         raise RuntimeError("unexpected input tile byte count")
 
     def get_output(m, inputs, outputs):
+        # return the dequantized output tensor for residual composition
         return outputs[0]
 
     begin = millis()

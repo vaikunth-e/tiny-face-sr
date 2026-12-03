@@ -1,340 +1,41 @@
-"""One command interface for data, desktop models, and camera execution"""
+"""One command interface for data, desktop models and camera execution"""
 
-import argparse, json
-from pathlib import Path
+import argparse
+import importlib
+
+
+COMMAND_MODULES = {
+    "models": "models",
+    "camera": "camera",
+    "scenes": "data",
+    "data": "data",
+    "compare": "evaluation",
+    "review": "evaluation",
+    "export": "evaluation",
+    "train": "training",
+    "score-detections": "detection",
+    "quality": "quality",
+    "face-sr": "faces",
+    "campaign": "campaign",
+}
 
 
 def main(argv=None):
-    """Load heavy numerical and camera dependencies only for the selected operation"""
-    p = argparse.ArgumentParser(prog="tinysr", description=__doc__)
-    sub = p.add_subparsers(dest="command", required=True)
-    sub.add_parser("capabilities", help="show portable local runtime capabilities")
-    model = sub.add_parser("models")
-    ms = model.add_subparsers(dest="action", required=True)
-    ms.add_parser("audit")
-    verify = ms.add_parser("verify")
-    verify.add_argument("--output", required=True, type=Path)
-    prune = ms.add_parser("prune")
-    prune.add_argument("--source", choices=["C16", "C24", "C32"], required=True)
-    prune.add_argument("--keep", type=int, required=True)
-    prune.add_argument("--output", required=True, type=Path)
-    conv = ms.add_parser("convert")
-    conv.add_argument("--checkpoint", type=Path, required=True)
-    conv.add_argument("--calibration", type=Path)
-    conv.add_argument("--output", type=Path, required=True)
-    camera = sub.add_parser("camera")
-    cs = camera.add_subparsers(dest="action", required=True)
-    viewer = cs.add_parser("view", help="preview, capture and upscale photos")
-    viewer.add_argument("--port", help="camera port to open at startup")
-    viewer.add_argument("--face-model", type=Path, default=Path("work/face_models/yunet.onnx"))
-    face_fetch = cs.add_parser("fetch-detector", help="download the pinned YuNet model")
-    face_fetch.add_argument("--output", type=Path, default=Path("work/face_models/yunet.onnx"))
-    viewer.add_argument("--photos", type=Path, default=Path("work/camera_photos"))
-    viewer.add_argument("--device", default="auto", help="C16 device: auto, cuda or cpu")
-    viewer.add_argument("--benchmark", type=Path, help="save a 60-second preview FPS report")
-    for name in ("run", "capture", "resources"):
-        c = cs.add_parser(name)
-        c.add_argument("--port", required=True)
-        c.add_argument("--output", required=True, type=Path)
-        if name == "resources":
-            c.add_argument("--with-c16", action="store_true")
-        if name == "run":
-            c.add_argument(
-                "--mode", choices=["manual", "auto", "bicubic"], default="auto"
-            )
-            c.add_argument("--manual", nargs=4, type=int)
-            c.add_argument("--head-size", type=int, default=140)
-            c.add_argument(
-                "--model-path", default="/tinysr_rt1062/c16/residual_int8.tflite"
-            )
-    scenes = sub.add_parser("scenes")
-    scenes.add_argument("--table", required=True, type=Path)
-    scenes.add_argument("--output", required=True, type=Path)
-    data = sub.add_parser("data")
-    ds = data.add_subparsers(dest="action", required=True)
-    for name in ("audit", "prepare"):
-        d = ds.add_parser(name)
-        d.add_argument("--manifest", type=Path, required=True)
-        if name == "prepare":
-            d.add_argument("--source", type=Path, required=True)
-            d.add_argument("--output", type=Path, required=True)
-    compare = sub.add_parser("compare")
-    compare.add_argument("--scenes", type=Path, required=True)
-    compare.add_argument("--output", type=Path, required=True)
-    compare.add_argument("--backend", choices=["fp32", "int8"], default="int8")
-    compare.add_argument("--device", default="auto")
-    for name in ("review", "export"):
-        d = sub.add_parser(name)
-        d.add_argument("--results", required=True, type=Path)
-        if name == "export":
-            d.add_argument("--output", required=True, type=Path)
-    train = sub.add_parser("train")
-    train.add_argument("--config", required=True, type=Path)
-    train.add_argument("--manifest", required=True, type=Path)
-    train.add_argument("--data-root", required=True, type=Path)
-    train.add_argument("--output", required=True, type=Path)
-    train.add_argument("--device", default="cuda")
-    train.add_argument("--stop-at", type=int)
-    detection = sub.add_parser("score-detections")
-    detection.add_argument("--truth", required=True, type=Path)
-    detection.add_argument("--predictions", required=True, type=Path)
-    detection.add_argument("--output", required=True, type=Path)
-    reference = sub.add_parser("reference", help="desktop quality-reference experiment")
-    rs = reference.add_subparsers(dest="action", required=True)
-    pre = rs.add_parser("preflight")
-    pre.add_argument("--device", default="cuda")
-    pre.add_argument(
-        "--output", type=Path, default=Path("work/reference_preflight.json")
-    )
-    download = rs.add_parser("fetch")
-    download.add_argument("--cache", type=Path, default=Path("work/reference_weights"))
-    scene = rs.add_parser("scene")
-    scene.add_argument("--source", type=Path, required=True)
-    scene.add_argument("--roi", nargs=4, type=int, required=True)
-    scene.add_argument("--face-confirmed", action="store_true", required=True)
-    scene.add_argument("--output", type=Path, required=True)
-    evaluate = rs.add_parser("compare")
-    evaluate.add_argument("--scenes", type=Path, required=True)
-    evaluate.add_argument("--cache", type=Path, default=Path("work/reference_weights"))
-    evaluate.add_argument("--output", type=Path, required=True)
-    evaluate.add_argument("--device", default="cuda")
-    evaluate.add_argument("--precision", choices=["fp32", "fp16"], default="fp32")
-    package = rs.add_parser("export")
-    package.add_argument("--results", type=Path, required=True)
-    quality = sub.add_parser("quality", help="desktop quality ceiling comparison")
-    qs = quality.add_subparsers(dest="action", required=True)
-    initialize = qs.add_parser("init")
-    initialize.add_argument("--scenes", type=Path, required=True)
-    initialize.add_argument("--output", type=Path, required=True)
-    initialize.add_argument("--reuse-reference", type=Path)
-    control = qs.add_parser("control")
-    control.add_argument("--source", type=Path, required=True)
-    control.add_argument(
-        "--manifest", type=Path, default=Path("data/manifests/ffhq_20000.json")
-    )
-    control.add_argument("--count", type=int, default=8)
-    control.add_argument("--output", type=Path, required=True)
-    acquire = qs.add_parser("fetch")
-    acquire.add_argument("--weights", type=Path, default=Path("work/quality_weights"))
-    setup = qs.add_parser("setup")
-    setup.add_argument("--kind", choices=["codeformer", "supir"], required=True)
-    setup.add_argument("--weights-only", action="store_true")
-    setup.add_argument("--root", type=Path, default=Path("work/quality_runtime"))
-    setup.add_argument(
-        "--configuration", type=Path, default=Path("work/quality_external.json")
-    )
-    setup.add_argument(
-        "--torch-index", default="https://download.pytorch.org/whl/cu126"
-    )
-    run = qs.add_parser("run")
-    run.add_argument("--results", type=Path, required=True)
-    run.add_argument("--weights", type=Path, default=Path("work/quality_weights"))
-    run.add_argument(
-        "--reference-cache", type=Path, default=Path("work/reference_weights")
-    )
-    run.add_argument("--device", default="cuda")
-    run.add_argument("--models", nargs="+")
-    run.add_argument("--external-config", type=Path)
-    for action in ("review", "export"):
-        command = qs.add_parser(action)
-        command.add_argument("--results", type=Path, required=True)
-        if action == "review":
-            command.add_argument("--available", action="store_true")
-    a = p.parse_args(argv)
-    if a.command == "capabilities":
+    """Parse commands first so help does not require optional inference packages"""
+    parser = argparse.ArgumentParser(prog="tinysr", description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("capabilities", help="show local runtime capabilities")
+    modules = {
+        name: importlib.import_module("tinysr.commands." + name)
+        for name in dict.fromkeys(COMMAND_MODULES.values())
+    }
+    for module in modules.values():
+        module.register(sub)
+    args = parser.parse_args(argv)
+    if args.command == "capabilities":
+        import json
         from tinysr.common.device import environment
 
         print(json.dumps(environment(), indent=2))
-    elif a.command == "models":
-        if a.action == "audit":
-            from tinysr.models.registry import audit
-
-            print(json.dumps(audit(), indent=2))
-        elif a.action == "verify":
-            from tinysr.conversion.verify import verify
-
-            verify(a.output)
-        elif a.action == "convert":
-            from tinysr.conversion.export import export
-
-            export(a.checkpoint, a.output, a.calibration)
-        else:
-            import torch
-            from tinysr.models.registry import model_records, selected_artifact
-            from tinysr.models.runtime import TorchResidual
-            from tinysr.conversion.pruning import prune_model
-            from tinysr.training.engine import atomic_save
-
-            if a.output.exists():
-                raise FileExistsError("Preserve prior pruning results")
-            record = next(r for r in model_records() if r["id"] == a.source)
-            source = TorchResidual(
-                selected_artifact(record, "best.pt"), record["channels"]
-            ).model
-            student, indices = prune_model(source, a.keep)
-            atomic_save(
-                a.output,
-                {
-                    "model_config": {
-                        "variant": "residual",
-                        "channels": a.keep,
-                        "blocks": 2,
-                        "scale": 4,
-                    },
-                    "model_state": student.state_dict(),
-                    "step": 0,
-                    "kept_channels": indices,
-                    "quality_validated": False,
-                },
-            )
-    elif a.command == "camera":
-        if a.action == "view":
-            from tinysr.camera.viewer import launch
-
-            launch(a.port, photos=a.photos, device=a.device, benchmark=a.benchmark, face_model=a.face_model)
-        elif a.action == "fetch-detector":
-            from tinysr.camera.faces import fetch_detector
-
-            print("Verified face detector:", fetch_detector(a.output))
-        elif a.action == "capture":
-            from tinysr.camera.capture import capture
-
-            capture(a.port, a.output)
-        elif a.action == "resources":
-            from tinysr.camera.resources import probe
-
-            probe(a.port, a.output, a.with_c16)
-        else:
-            from tinysr.camera.program import board_program
-            from tinysr.camera.session import run_camera
-            from tinysr.camera.results import save_results
-
-            if a.output.exists():
-                raise FileExistsError("Use a new camera run directory")
-            script = board_program(
-                mode=a.mode,
-                manual=a.manual,
-                head_size=a.head_size,
-                model_path=a.model_path,
-            )
-            result, images = run_camera(a.port, script)
-            save_results(a.output, result, images, script)
-            if result["host_state"] != "completed":
-                return 2
-    elif a.command == "scenes":
-        from tinysr.data.scenes import freeze
-
-        freeze(a.table, a.output)
-    elif a.command == "data":
-        from tinysr.data.pairs import validate_manifest, prepare
-
-        if a.action == "audit":
-            print(json.dumps(validate_manifest(a.manifest)[1], indent=2))
-        else:
-            prepare(a.manifest, a.source, a.output)
-    elif a.command == "compare":
-        from tinysr.evaluation.compare import compare
-
-        compare(a.scenes, a.output, a.backend, device=a.device)
-    elif a.command == "review":
-        from tinysr.evaluation.review import summarize_review
-
-        print(json.dumps(summarize_review(a.results), indent=2))
-    elif a.command == "export":
-        from tinysr.evaluation.export import export_metrics
-
-        export_metrics(a.results, a.output)
-    elif a.command == "quality":
-        from tinysr.evaluation.quality_screen import (
-            initialize,
-            run_screen,
-            prepare_review,
-            export_package,
-        )
-
-        if a.action == "init":
-            initialize(a.scenes, a.output, a.reuse_reference)
-        elif a.action == "control":
-            from tinysr.evaluation.quality_control import prepare_control
-
-            print(
-                "Known-reference screen:",
-                prepare_control(a.source, a.manifest, a.output, a.count),
-            )
-        elif a.action == "fetch":
-            from tinysr.models.quality import fetch_hats
-
-            fetch_hats(a.weights)
-        elif a.action == "setup":
-            from tinysr.models.quality_setup import setup
-
-            setup(a.kind, a.root, a.configuration, a.torch_index, a.weights_only)
-        elif a.action == "run":
-            result = run_screen(
-                a.results,
-                a.weights,
-                a.reference_cache,
-                a.device,
-                a.models,
-                a.external_config,
-            )
-            print("Image-free result package:", a.results / "metrics_only.zip")
-            return (
-                2
-                if any(
-                    result["candidates"][n] != "complete"
-                    for n in (a.models or result["requested_models"])
-                )
-                else 0
-            )
-        elif a.action == "review":
-            print(json.dumps(prepare_review(a.results, a.available), indent=2))
-            print("Review CSV:", a.results / "local_only/review.csv")
-        else:
-            # recompute ratings so an export cannot use a stale review summary
-            if (a.results / "local_only/blind_key.json").exists():
-                prepare_review(a.results)
-            print("Image-free result package:", export_package(a.results))
-    elif a.command == "reference":
-        if a.action == "fetch":
-            from tinysr.models.references import fetch
-
-            fetch(a.cache)
-        else:
-            from tinysr.evaluation.references import (
-                preflight,
-                freeze_one,
-                compare_references,
-                results_package,
-            )
-
-            if a.action == "preflight":
-                preflight(a.output, a.device)
-            elif a.action == "scene":
-                freeze_one(a.source, a.roi, a.output)
-            elif a.action == "compare":
-                compare_references(a.scenes, a.cache, a.output, a.device, a.precision)
-                print(
-                    "Inference complete; review images locally under",
-                    a.output / "local_only",
-                )
-                print("Image-free result package:", a.output / "metrics_only.zip")
-            else:
-                print("Image-free result package:", results_package(a.results))
-    elif a.command == "score-detections":
-        from tinysr.evaluation.detection import score
-        from tinysr.common.io import write_json
-
-        if a.output.exists():
-            raise FileExistsError("Preserve prior scoring")
-        write_json(
-            a.output,
-            score(
-                json.loads(a.truth.read_text()), json.loads(a.predictions.read_text())
-            ),
-        )
-    else:
-        from tinysr.training.engine import train
-
-        train(a.config, a.manifest, a.data_root, a.output, a.device, a.stop_at)
-    return 0
+        return 0
+    return modules[COMMAND_MODULES[args.command]].handle(args)

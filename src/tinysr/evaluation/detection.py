@@ -1,11 +1,5 @@
 """Score reviewed face boxes independently of a detector's inference framework."""
 
-import argparse
-import json
-from pathlib import Path
-
-from tinysr.common.io import write_json
-
 
 def valid_box(box):
     """Use native QVGA half-open xywh coordinates."""
@@ -22,6 +16,7 @@ def valid_box(box):
 
 
 def iou(a, b):
+    """Divide box intersection area by union area using half-open edges"""
     x = max(a[0], b[0])
     y = max(a[1], b[1])
     width = max(0, min(a[0] + a[2], b[0] + b[2]) - x)

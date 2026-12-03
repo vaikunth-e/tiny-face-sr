@@ -35,6 +35,7 @@ class ResidualDenseBlock(nn.Module):
         # strict checkpoint loading replaces all weights before inference
 
     def forward(self, x):
+        """Apply the upstream-compatible convolutional path with its saved residual scaling"""
         x1 = self.lrelu(self.conv1(x))
         x2 = self.lrelu(self.conv2(torch.cat((x, x1), 1)))
         x3 = self.lrelu(self.conv3(torch.cat((x, x1, x2), 1)))
@@ -61,6 +62,7 @@ class RRDB(nn.Module):
         self.rdb3 = ResidualDenseBlock(num_feat, num_grow_ch)
 
     def forward(self, x):
+        """Apply the upstream-compatible convolutional path with its saved residual scaling"""
         out = self.rdb1(x)
         out = self.rdb2(out)
         out = self.rdb3(out)
@@ -103,6 +105,7 @@ class RRDBNet(nn.Module):
         self.lrelu = nn.LeakyReLU(negative_slope=0.2, inplace=True)
 
     def forward(self, x):
+        """Apply the upstream-compatible convolutional path with its saved residual scaling"""
         feat = x
         feat = self.conv_first(feat)
         body_feat = self.conv_body(self.body(feat))

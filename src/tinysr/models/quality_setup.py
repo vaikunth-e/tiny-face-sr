@@ -96,12 +96,14 @@ def setup(kind, root, configuration, torch_index, weights_only=False):
         )
 
         def pip(*args):
+            """Install into the isolated interpreter unless only reacquiring weights"""
             if not weights_only:
                 subprocess.run([str(interpreter), "-m", "pip", *args], check=True)
 
         pip("install", "setuptools>=69,<81", "wheel")
 
         def check_imports():
+            """Exercise fixed upstream imports before downloading model weights"""
             from tinysr.models import quality_worker
 
             request = root / "import_request_local.json"
@@ -137,87 +139,39 @@ def setup(kind, root, configuration, torch_index, weights_only=False):
             "tqdm",
             "einops==0.7.0",
         ]
-        if kind == "codeformer":
-            pip(
-                "install",
-                *common,
-                "addict",
-                "future",
-                "lmdb",
-                "requests",
-                "scikit-image==0.24.0",
-                "tensorboard",
-                "yapf",
-                "lpips",
-            )
-            # the worker imports this checkout directly without a second source installer
-            check_imports()
-            base = "https://github.com/sczhou/CodeFormer/releases/download/v0.1.0/"
-            checkpoint = checkout / "weights/CodeFormer/codeformer.pth"
-            for file, target in [
-                ("codeformer.pth", checkpoint),
-                (
-                    "detection_Resnet50_Final.pth",
-                    checkout / "weights/facelib/detection_Resnet50_Final.pth",
-                ),
-                (
-                    "parsing_parsenet.pth",
-                    checkout / "weights/facelib/parsing_parsenet.pth",
-                ),
-            ]:
-                _download(base + file, target)
-            profile = {
-                "python": str(interpreter),
-                "root": str(checkout),
-                "checkpoint": str(checkpoint),
-            }
-        else:
-            # the command-line worker excludes the UI and captioning dependencies
-            pip(
-                "install",
-                *common,
-                "omegaconf==2.3.0",
-                "pytorch-lightning==2.1.2",
-                "transformers==4.38.2",
-                "torchmetrics==1.3.2",
-                "open-clip-torch==2.17.1",
-                "kornia==0.6.9",
-                "timm==0.9.8",
-                "safetensors",
-                "huggingface-hub==0.25.2",
-                "fsspec",
-                "matplotlib",
-                "pandas",
-                "webdataset==0.2.48",
-                "scikit-learn",
-                "ftfy",
-                "ninja",
-                "einops-exts",
-                "k-diffusion==0.1.1.post1",
-                "diffusers==0.16.1",
-                "accelerate==0.18.0",
-                "openai-clip==1.0.1",
-            )
-            pip(
-                "install",
-                "xformers==0.0.29.post3",
-                "--index-url",
-                torch_index,
-                "--no-deps",
-            )
-            check_imports()
-            from tinysr.models.downloads import SUPIR_Q, SDXL_BASE, verified_download
-
-            checkpoint = root / "SUPIR-v0Q.ckpt"
-            base = root / "sd_xl_base_1.0_0.9vae.safetensors"
-            verified_download(SUPIR_Q, checkpoint)
-            verified_download(SDXL_BASE, base)
-            profile = {
-                "python": str(interpreter),
-                "root": str(checkout),
-                "checkpoint": str(checkpoint),
-                "base_checkpoint": str(base),
-            }
+        pip(
+            "install",
+            *common,
+            "addict",
+            "future",
+            "lmdb",
+            "requests",
+            "scikit-image==0.24.0",
+            "tensorboard",
+            "yapf",
+            "lpips",
+        )
+        # the worker imports this checkout directly without a second source installer
+        check_imports()
+        base = "https://github.com/sczhou/CodeFormer/releases/download/v0.1.0/"
+        checkpoint = checkout / "weights/CodeFormer/codeformer.pth"
+        for file, target in [
+            ("codeformer.pth", checkpoint),
+            (
+                "detection_Resnet50_Final.pth",
+                checkout / "weights/facelib/detection_Resnet50_Final.pth",
+            ),
+            (
+                "parsing_parsenet.pth",
+                checkout / "weights/facelib/parsing_parsenet.pth",
+            ),
+        ]:
+            _download(base + file, target)
+        profile = {
+            "python": str(interpreter),
+            "root": str(checkout),
+            "checkpoint": str(checkpoint),
+        }
         profiles = (
             json.loads(configuration.read_text()) if configuration.exists() else {}
         )

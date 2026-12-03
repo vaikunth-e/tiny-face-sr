@@ -36,6 +36,8 @@ def tensorflow_core(reference):
         biases.append(tf.constant(bias, dtype=tf.float32))
 
     class ResidualCore(tf.Module):
+        """Expose the learned correction as one fixed NHWC TensorFlow function"""
+
         def __init__(self):
             super().__init__()
             self.kernels = kernels
@@ -49,6 +51,7 @@ def tensorflow_core(reference):
             )
 
         def forward(self, low):
+            """Apply three feature convolutions and rearrange the RGB correction head"""
             value = low
             for index, (kernel, bias) in enumerate(zip(self.kernels, self.biases)):
                 value = tf.nn.bias_add(

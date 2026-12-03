@@ -3,7 +3,6 @@
 from pathlib import Path
 import numpy as np
 from tinysr.common.io import sha256
-from tinysr.models.registry import selected_artifact, model_records
 
 
 class TorchResidual:
@@ -108,6 +107,7 @@ class LiteResidual:
 
     @staticmethod
     def detail(d):
+        """Describe tensor layout, dtype and affine quantization for the local audit"""
         return {
             "shape": d["shape"].tolist(),
             "dtype": np.dtype(d["dtype"]).name,
@@ -134,4 +134,5 @@ class LiteResidual:
         return y, raw
 
     def predict(self, rgb):
+        """Return one normalized RGB residual in HWC layout"""
         return self.invoke(rgb)[0]

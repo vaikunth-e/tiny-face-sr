@@ -7,9 +7,6 @@ from tinysr.common.io import sha256, write_json
 from tinysr.common.device import select_device
 
 REFERENCES = {
-    "RealESRNet_x4plus": {
-        "url": "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.1/RealESRNet_x4plus.pth"
-    },
     "RealESRGAN_x4plus": {
         "url": "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth"
     },
@@ -121,7 +118,7 @@ class ReferenceRGB:
         path = cache / (name + ".pth")
         receipt = cache / (name + ".json")
         if not receipt.exists():
-            raise FileNotFoundError("Run reference fetch before inference")
+            raise FileNotFoundError("Run quality fetch before inference")
         info = json.loads(receipt.read_text())
         if info.get("source_url") != REFERENCES[name]["url"] or info.get(
             "sha256"

@@ -1,6 +1,5 @@
 """Direct RGB or bicubic-residual convolutional baselines"""
 
-import torch
 from torch import nn
 
 

@@ -1,6 +1,6 @@
 """Camera output boundary, identity checks and private receipt separation"""
 
-import io, json, zipfile
+import io, zipfile
 from PIL import Image
 import pytest
 from tinysr.camera.program import board_program
