@@ -691,3 +691,229 @@ def test_manual_stop_is_saved_without_requesting_requeue(tmp_path, monkeypatch):
         == 130
     )
     assert (tmp_path / "paused/last.pt").exists()
+
+
+def test_import_keeps_gan_state_and_open_ended_crosses_schedule(tmp_path):
+    from tinysr.training import campaign_engine as engine
+
+    root, receipt, _ = dataset(tmp_path)
+    asset = tmp_path / "asset"
+    asset.write_bytes(b"fixture")
+    cfg = config()
+    options = dict(
+        device="cpu", features_factory=TestFeatures, metrics_factory=TestFeatures
+    )
+    engine.run(cfg, root, receipt, tmp_path / "whole", asset, until_epoch=3, **options)
+    engine.run(cfg, root, receipt, tmp_path / "source", asset, **options)
+    source = tmp_path / "source/last.pt"
+    saved = torch.load(source, weights_only=True)
+    # simulate a reviewed trainer update while preserving model and data identities
+    saved["identity"]["code"]["campaign_engine.py"] = "earlier trainer"
+    torch.save(saved, source)
+    original_hash = sha256(source)
+    assert (
+        engine.run(
+            cfg,
+            root,
+            receipt,
+            tmp_path / "imported",
+            asset,
+            open_ended=True,
+            resume_from=source,
+            stop_after_updates=6,
+            **options,
+        )
+        == 75
+    )
+    a = torch.load(tmp_path / "whole/last.pt", weights_only=True)
+    b = torch.load(tmp_path / "imported/last.pt", weights_only=True)
+    assert b["state"]["step"] == 6 > cfg["schedule_epochs"] * 2
+    for key in ("model", "ema", "discriminator"):
+        assert all(torch.equal(v, b[key][k]) for k, v in a[key].items())
+    for key in ("optimizer", "d_optimizer"):
+        for index, values in a[key]["state"].items():
+            assert all(
+                torch.equal(v, b[key]["state"][index][name])
+                for name, v in values.items()
+            )
+    assert sha256(source) == original_hash
+    assert (tmp_path / "imported/best_l1.pt").is_file()
+    assert (tmp_path / "imported/import.json").is_file()
+    assert (
+        json.loads((tmp_path / "imported/progress.json").read_text())["status"]
+        == "paused"
+    )
+    with pytest.raises(ValueError, match="incompatible"):
+        engine.run(
+            {**cfg, "learning_rate": 0.01},
+            root,
+            receipt,
+            tmp_path / "invalid",
+            asset,
+            open_ended=True,
+            resume_from=source,
+            **options,
+        )
+    assert not (tmp_path / "invalid").exists()
+
+
+def test_file_stop_during_validation_exits_without_requeue_and_resumes(
+    tmp_path, monkeypatch
+):
+    from tinysr.training import campaign_engine as engine
+    from tinysr.training.campaign_progress import control
+
+    root, receipt, _ = dataset(tmp_path)
+    asset = tmp_path / "asset"
+    asset.write_bytes(b"fixture")
+    output = tmp_path / "runs/node"
+    original = engine.evaluate
+
+    def request(*args):
+        control(output.parent, output.name, "stop")
+        return None
+
+    monkeypatch.setattr(engine, "evaluate", request)
+    options = dict(
+        device="cpu",
+        features_factory=TestFeatures,
+        metrics_factory=TestFeatures,
+        open_ended=True,
+    )
+    assert engine.run(config(), root, receipt, output, asset, **options) == 0
+    assert (
+        json.loads((output / "progress.json").read_text())["status"]
+        == "stopped_by_request"
+    )
+    assert (
+        torch.load(output / "last.pt", weights_only=True)["state"]["status"]
+        == "stopped_by_request"
+    )
+    control(output.parent, output.name, "resume")
+    monkeypatch.setattr(engine, "evaluate", original)
+    assert (
+        engine.run(
+            config(), root, receipt, output, asset, stop_after_updates=5, **options
+        )
+        == 75
+    )
+    assert torch.load(output / "last.pt", weights_only=True)["state"]["step"] == 5
+
+
+def test_capture_requires_matched_evidence_and_sanitizes_metrics(tmp_path):
+    from tinysr.evaluation.campaign_capture import capture
+
+    plan = tmp_path / "plan.json"
+    make_plan(plan)
+    name = "small_3_gan"
+    folder = tmp_path / "runs" / name
+    review = folder / "local_only/review/epoch_040"
+    review.mkdir(parents=True)
+    (folder / "snapshots").mkdir()
+    (folder / "snapshots/epoch_040.pt").write_bytes(b"checkpoint fixture")
+    row = {"step": 400000, "epoch": 40, "direct_l1": 0.1, "direct_lpips": 0.2}
+    metrics = {
+        "history": [{"step": 0, "epoch": 0, "direct_l1": 0.3}, row],
+        "private_path": str(tmp_path),
+        "steps_per_epoch": 10000,
+    }
+    with zipfile.ZipFile(folder / "metrics_only.zip", "w") as archive:
+        archive.writestr("metrics.json", json.dumps(metrics))
+    with pytest.raises(FileNotFoundError):
+        capture(plan, tmp_path / "runs", tmp_path / "missing", [name])
+    assert not (tmp_path / "missing").exists()
+    for i in range(1, 4):
+        Image.new("RGB", (72, 48), (70, 80, 90)).save(review / f"direct_{i:03}.png")
+    capture(plan, tmp_path / "runs", tmp_path / "evidence", [name])
+    with zipfile.ZipFile(tmp_path / "evidence/metrics_only.zip") as archive:
+        text = archive.read(name + ".json").decode()
+        assert str(tmp_path) not in text and "private_path" not in text
+        result = json.loads(text)
+        assert result["step"] == 400000 and result["training_seconds"] is None
+    with zipfile.ZipFile(tmp_path / "evidence/review.zip") as archive:
+        assert "local_only/comparison/x3_direct_001.png" in archive.namelist()
+    assert json.loads((tmp_path / "evidence/checkpoint_receipt.json").read_text())[0][
+        "sha256"
+    ]
+
+
+def test_validation_trends_report_regression_and_stagnation():
+    from tinysr.training.campaign_progress import trends
+
+    history = [{"direct_l1": 0.1, "direct_lpips": 0.2, "direct_psnr": 30.0}]
+    history += [{"direct_l1": 0.11, "direct_lpips": 0.15, "direct_psnr": 29.0}] * 5
+    result = trends(history)
+    assert result["direct_l1"]["little_recent_gain"]
+    assert result["direct_psnr"]["little_recent_gain"]
+    assert not result["direct_lpips"]["little_recent_gain"]
+    assert trends(history[:3]) == {}
+
+
+def test_selected_dense_submission_reuses_parent_without_dependency(tmp_path, capsys):
+    path = tmp_path / "plan.json"
+    make_plan(path)
+    for name in ("data", "audit", "vgg", "original"):
+        (tmp_path / name).write_bytes(b"fixture")
+    source = tmp_path / "original_runs"
+    for scale in (3, 8):
+        parent = source / f"warm_dense_{scale}"
+        parent.mkdir(parents=True)
+        (parent / "ready.pt").write_bytes(b"fixture")
+    jobs = submit(
+        path,
+        tmp_path / "new/runs",
+        *(tmp_path / n for n in ("data", "audit", "vgg", "original")),
+        dry_run=True,
+        nodes=["dense_3_gan", "dense_8_gan"],
+        open_ended=True,
+        source_root=source,
+    )
+    text = capsys.readouterr().out
+    assert set(jobs) == {"dense_3_gan", "dense_8_gan"}
+    assert "--open-ended" in text and "--source-root" in text
+    assert "--dependency" not in text
+
+
+def test_continuation_launcher_quotes_paths_and_records_dependency(tmp_path):
+    import os
+
+    if os.name != "posix":
+        pytest.skip("POSIX Slurm launcher")
+
+    source = tmp_path / "original campaign"
+    source.mkdir()
+    (source / "plan.json").write_text("{}")
+    destination = tmp_path / "new campaign"
+    fake_python = tmp_path / "python"
+    fake_python.write_text("#!/bin/bash\nexit 0\n")
+    fake_python.chmod(0o755)
+    fake_sbatch = tmp_path / "sbatch"
+    fake_sbatch.write_text(
+        "#!/usr/bin/env python3\nimport json,sys\nfrom pathlib import Path\n"
+        'p=Path("calls.json")\na=json.loads(p.read_text()) if p.exists() else []\n'
+        "a.append(sys.argv[1:])\np.write_text(json.dumps(a))\nprint(100+len(a))\n"
+    )
+    fake_sbatch.chmod(0o755)
+    env = {
+        **os.environ,
+        "TINYSR_PYTHON": str(fake_python),
+        "TINYSR_SOURCE_CAMPAIGN": str(source),
+        "TINYSR_CAMPAIGN": str(destination),
+        "TINYSR_DATA": str(tmp_path / "data"),
+        "PATH": str(tmp_path) + ":" + os.environ["PATH"],
+    }
+    script = Path("scripts/campaign_continue.sh").resolve()
+    for _ in range(2):
+        subprocess.run(
+            ["bash", str(script), "dense_3_gan", "dense_8_gan"],
+            cwd=tmp_path,
+            env=env,
+            check=True,
+            capture_output=True,
+        )
+    calls = json.loads((tmp_path / "calls.json").read_text())
+    assert len(calls) == 2
+    assert "--dependency=afterok:101" in calls[1]
+    assert "--gpus=1" in calls[0]
+    assert "--partition=cpu" in calls[1]
+    assert (destination / "launch.txt").read_text() == "preflight=101\nsubmit=102\n"

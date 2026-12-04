@@ -6,6 +6,7 @@ import json
 import math
 from pathlib import Path
 import signal
+import shutil
 import time
 from threading import Event
 import zipfile
@@ -21,6 +22,7 @@ from tinysr.training.state import atomic_save
 from .campaign_data import CampaignPairs, checked_rows, training_loader
 from .campaign_losses import VGGFeatures, patch_triplet, feature_loss
 from .campaign_metrics import AlexLPIPS, ASSETS
+from .campaign_progress import publish, trends, validation_progress
 
 
 @torch.no_grad()
@@ -107,6 +109,7 @@ def export(output, config, state):
         "loss_weights": config["loss_weights"],
         "history": history,
         "training_seconds": state["training_seconds"],
+        "validation_trends": trends(state["history"]),
         "steps_per_epoch": state.get("steps_per_epoch"),
         "schedule_epochs": config["schedule_epochs"],
         "total_updates": config["total_updates"],
@@ -134,7 +137,7 @@ def evaluate(model, dataset, features, perceptual_metric, device, output, epoch,
         for mode in modes:
             records = []
             for index in range(len(dataset)):
-                if pause.is_set():
+                if pause.is_set() or (Path(output) / "stop.request").exists():
                     return None
                 low, base, high = [v[None].to(device) for v in dataset[index, 0, mode]]
                 prediction = model(low, base).clamp(0, 1)
@@ -191,6 +194,7 @@ def evaluate(model, dataset, features, perceptual_metric, device, output, epoch,
                     folder.mkdir(parents=True, exist_ok=True)
                     sheet.save(folder / f"{mode}_{index + 1:03}.png")
                 if index % 25 == 0:
+                    validation_progress(output, mode, index + 1, len(dataset))
                     print(f"Validation {mode} {index + 1}/{len(dataset)}", flush=True)
             for key in (
                 "l1",
@@ -218,6 +222,8 @@ def run(
     stop_after_updates=None,
     features_factory=VGGFeatures,
     metrics_factory=AlexLPIPS,
+    open_ended=False,
+    resume_from=None,
 ):
     """Train until the requested epoch, a warmup plateau, or a resumable pause"""
     output = Path(output)
@@ -249,6 +255,8 @@ def run(
                 features_factory,
                 metrics_factory,
                 pause,
+                open_ended,
+                resume_from,
             )
             return (
                 130
@@ -257,6 +265,17 @@ def run(
                 and received[-1] != getattr(signal, "SIGUSR1", None)
                 else code
             )
+        except Exception as error:
+            progress = output / "progress.json"
+            if progress.exists():
+                document = json.loads(progress.read_text())
+                document.update(
+                    status="failed",
+                    error_type=type(error).__name__,
+                    updated_unix=time.time(),
+                )
+                write_json(progress, document)
+            raise
         finally:
             for sig, handler in previous.items():
                 signal.signal(sig, handler)
@@ -275,8 +294,14 @@ def _execute(
     features_factory,
     metrics_factory,
     pause,
+    open_ended=False,
+    resume_from=None,
 ):
     """Train one identified node with saved optimizer, EMA and sample-position state"""
+    if open_ended and (until_epoch is not None or cfg["stage"] == "warm"):
+        raise ValueError(
+            "Open-ended mode applies to objective runs without an epoch limit"
+        )
     rows = checked_rows(data, audit)
     training_rows = [r for r in rows if r["split"] == "train"]
     validation_rows = [r for r in rows if r["split"] == "val"]
@@ -352,9 +377,49 @@ def _execute(
         "epoch_sums": {},
         "epoch_batches": 0,
     }
-    if last.exists():
-        saved = torch.load(last, map_location="cpu", weights_only=True)
-        if saved["identity"] != identity:
+    importing = resume_from is not None and not last.exists()
+    if importing and output.exists():
+        receipt = output / "import.json"
+        if not receipt.exists() or json.loads(receipt.read_text())[
+            "source_sha256"
+        ] != sha256(resume_from):
+            raise FileExistsError(
+                "Import a completed checkpoint into a new output directory"
+            )
+    if importing or last.exists():
+        saved = torch.load(
+            resume_from if importing else last, map_location="cpu", weights_only=True
+        )
+        previous_identity = saved["identity"]
+        if importing:
+            # explicit migration permits trainer changes while preserving the experiment
+            expected = {k: v for k, v in identity.items() if k != "code"}
+            observed = {k: v for k, v in previous_identity.items() if k != "code"}
+            if expected != observed or any(
+                previous_identity["code"].get(name) != code[name]
+                for name in ("generative.py", "face_sr.py")
+            ):
+                raise ValueError(
+                    "Imported checkpoint has incompatible experiment identity"
+                )
+            if saved["state"]["status"] != "schedule_complete":
+                raise ValueError("Import only a completed objective schedule")
+            output.mkdir(parents=True, exist_ok=True)
+            write_json(
+                output / "import.json",
+                {
+                    "source_sha256": sha256(resume_from),
+                    "source_identity": previous_identity,
+                    "source_step": saved["state"]["step"],
+                },
+            )
+            write_json(output / "identity.json", identity)
+            for name in ("best_l1.pt", "best_feature.pt", "best_lpips.pt"):
+                best = Path(resume_from).parent / name
+                if best.exists():
+                    shutil.copyfile(best, output / name)
+            write_json(output / "history.json", saved["state"]["history"])
+        elif previous_identity != identity:
             raise ValueError(
                 "Resume identity changed; keep the original config, data, parent, assets and code"
             )
@@ -381,7 +446,7 @@ def _execute(
         if device.startswith("cuda"):
             torch.cuda.manual_seed_all(cfg["seed"])
     averaged = deepcopy(model).eval().requires_grad_(False)
-    if last.exists():
+    if importing or last.exists():
         averaged.load_state_dict(saved["ema"], strict=True)
     training = CampaignPairs(
         data, training_rows, cfg["model"]["scale"], cfg["input_size"], cfg["seed"], True
@@ -392,6 +457,42 @@ def _execute(
     per_epoch = len(training) // effective
     state["steps_per_epoch"] = per_epoch
     accumulation = effective // micro
+    session_started = time.monotonic()
+    session_step = state["step"]
+
+    def report(phase, **details):
+        elapsed = time.monotonic() - session_started
+        rate = (state["step"] - session_step) / elapsed if elapsed > 0 else 0.0
+        publish(
+            output,
+            cfg,
+            state,
+            phase,
+            open_ended,
+            session_elapsed_seconds=elapsed,
+            session_updates_per_second=rate,
+            **details,
+        )
+
+    report("starting")
+    request = output / "stop.request"
+
+    def requested_stop():
+        # a user stop returns success so the Slurm wrapper does not requeue it
+        if request.exists():
+            state["status"] = "stopped_by_request"
+            checkpoint()
+            report("stopped_by_request")
+            return True
+        return False
+
+    def save_pause():
+        if requested_stop():
+            return 0
+        checkpoint()
+        report("paused")
+        return 75
+
     print(
         json.dumps(
             {
@@ -429,6 +530,7 @@ def _execute(
 
     def record_validation():
         """Evaluate a completed epoch and update each separately named best checkpoint"""
+        report("validating")
         metrics = evaluate(
             averaged,
             validation,
@@ -475,12 +577,16 @@ def _execute(
         state["epoch_sums"], state["epoch_batches"] = {}, 0
         write_json(output / "history.json", state["history"])
         print(json.dumps(row), flush=True)
+        print("Validation review " + json.dumps(trends(state["history"])), flush=True)
+        report("running")
         return True
 
+    if requested_stop():
+        return 0
     if not state["history"]:
         checkpoint()
         if not record_validation():
-            return 75
+            return save_pause()
         state["anchor"] = state["best_l1"]
         checkpoint()
     default_target = cfg["schedule_epochs"] or (
@@ -488,12 +594,18 @@ def _execute(
         if cfg["stage"] == "warm"
         else math.ceil(cfg["total_updates"] / per_epoch)
     )
-    target = until_epoch if until_epoch is not None else default_target
+    target = (
+        math.inf
+        if open_ended
+        else until_epoch
+        if until_epoch is not None
+        else default_target
+    )
     if target < 1:
         raise ValueError("Epoch target must be positive")
     # a later request can continue a completed objective run at the scheduled LR floor
     if (
-        state["status"] == "schedule_complete"
+        state["status"] in ("schedule_complete", "stopped_by_request")
         and cfg["stage"] != "warm"
         and state["epoch"] < target
     ):
@@ -506,7 +618,10 @@ def _execute(
                     output / "best_l1.pt", map_location="cpu", weights_only=True
                 ),
             )
+        report(state["status"])
         return 0
+    checkpoint()
+    report("running")
     while state["epoch"] < target:
         epoch = state["epoch"]
         start = state["step"] - epoch * per_epoch
@@ -517,9 +632,10 @@ def _execute(
                 )
             )
             while state["step"] < (epoch + 1) * per_epoch:
+                if requested_stop():
+                    return 0
                 if pause.is_set():
-                    checkpoint()
-                    return 75
+                    return save_pause()
                 began = time.monotonic()
                 model.train()
                 if cfg["stage"] != "warm":
@@ -625,8 +741,14 @@ def _execute(
                     state["epoch_sums"][key] = state["epoch_sums"].get(key, 0.0) + value
                 state["training_seconds"] += time.monotonic() - began
                 if state["step"] % 25 == 0:
+                    report("running", losses=totals)
+                    rate = state["step"] / max(state["training_seconds"], 1e-12)
                     print(
-                        f"Update {state['step']} epoch {epoch + 1} objective {cfg['objective']} losses {totals}",
+                        f"Update {state['step']} epoch {epoch + 1} objective {cfg['objective']} "
+                        f"LR {state['learning_rate']:.7g} rate {rate:.3f} updates/s "
+                        f"training_hours {state['training_seconds'] / 3600:.2f} "
+                        f"next_validation {(epoch + 1) * per_epoch - state['step']} updates "
+                        f"losses {totals}",
                         flush=True,
                     )
                 if state["step"] % cfg["checkpoint_every"] == 0:
@@ -635,14 +757,14 @@ def _execute(
                     stop_after_updates is not None
                     and state["step"] >= stop_after_updates
                 ):
-                    checkpoint()
-                    return 75
+                    return save_pause()
+        if requested_stop():
+            return 0
         # validation can be resumed from the completed training epoch without repeating updates
         state["epoch"] = epoch + 1
         if not record_validation():
             state["epoch"] = epoch
-            checkpoint()
-            return 75
+            return save_pause()
         if cfg["stage"] == "warm":
             value = state["history"][-1]["direct_l1"]
             if value < state["anchor"] * (1 - cfg["relative_improvement"]):
@@ -670,6 +792,7 @@ def _execute(
         elif cfg["stage"] != "warm" and state["epoch"] >= target:
             state["status"] = "schedule_complete"
         checkpoint()
+        report(state["status"])
         if cfg["stage"] == "warm" and state["status"] != "running":
             # publish a single immutable starting checkpoint for all objective branches
             ready = output / "ready.pt"

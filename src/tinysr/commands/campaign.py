@@ -22,17 +22,40 @@ def register(sub):
         command = ca.add_parser(action)
         for key in ("plan", "root", "data", "audit", "vgg", "original"):
             command.add_argument("--" + key, type=Path, required=True)
+        command.add_argument(
+            "--open-ended",
+            action="store_true",
+            help="continue objective training until stopped by request",
+        )
+        command.add_argument(
+            "--source-root",
+            type=Path,
+            help="reuse completed outputs in a separate run directory",
+        )
         if action == "run":
             command.add_argument("--node", required=True)
             command.add_argument("--device", default="cuda")
             command.add_argument("--until-epoch", type=int)
         else:
+            command.add_argument("--nodes", nargs="+")
             command.add_argument("--partition", default="gpu-highvram")
             command.add_argument("--constraint")
             command.add_argument("--account")
             command.add_argument("--time", default="5-00:00:00")
             command.add_argument("--dry-run", action="store_true")
             command.add_argument("--until-epoch", type=int)
+    control = ca.add_parser("control")
+    control.add_argument("--root", type=Path, required=True)
+    control.add_argument("--node", required=True)
+    control.add_argument("--action", choices=("stop", "resume"), required=True)
+    capture = ca.add_parser(
+        "capture", help="freeze matched checkpoint metrics and existing review images"
+    )
+    capture.add_argument("--plan", type=Path, required=True)
+    capture.add_argument("--root", type=Path, required=True)
+    capture.add_argument("--output", type=Path, required=True)
+    capture.add_argument("--nodes", nargs="+", required=True)
+    capture.add_argument("--step", type=int, default=400000)
     cs = ca.add_parser("status")
     cs.add_argument("--plan", type=Path, required=True)
     cs.add_argument("--root", type=Path, required=True)
@@ -56,7 +79,15 @@ def handle(a):
     """Run the selected operation and return its process exit status"""
     from tinysr.training import campaign
 
-    if a.action == "plan":
+    if a.action == "control":
+        from tinysr.training.campaign_progress import control
+
+        control(a.root, a.node, a.action)
+    elif a.action == "capture":
+        from tinysr.evaluation.campaign_capture import capture
+
+        capture(a.plan, a.root, a.output, a.nodes, a.step)
+    elif a.action == "plan":
         campaign.make_plan(a.output, a.seed, a.candidates)
     elif a.action == "assets":
         from tinysr.training.campaign_losses import fetch_vgg
@@ -83,6 +114,8 @@ def handle(a):
             a.original,
             a.device,
             a.until_epoch,
+            a.open_ended,
+            a.source_root,
         )
     elif a.action == "submit":
         campaign.submit(
@@ -98,6 +131,9 @@ def handle(a):
             a.time,
             a.dry_run,
             a.until_epoch,
+            a.nodes,
+            a.open_ended,
+            a.source_root,
         )
     elif a.action == "status":
         campaign.status(a.plan, a.root)

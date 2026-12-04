@@ -18,9 +18,16 @@ forward_warning() {
 }
 trap forward_warning USR1
 extra=()
-if [[ -n "${8:-}" ]]; then extra=(--until-epoch "$8"); fi
-"$python_exe" -u -m tinysr campaign run --plan "$1" --node "$2" --root "$3" \
-    --data "$4" --audit "$5" --vgg "$6" --original "$7" --device cuda "${extra[@]}" &
+# keep compatibility with the older positional epoch argument
+if [[ -n "${8:-}" && "$8" != --* ]]; then
+    extra=(--until-epoch "$8")
+    set -- "${@:1:7}" "${@:9}"
+fi
+plan=$1 node=$2 root=$3 data=$4 audit=$5 vgg=$6 original=$7
+shift 7
+extra+=("$@")
+"$python_exe" -u -m tinysr campaign run --plan "$plan" --node "$node" --root "$root" \
+    --data "$data" --audit "$audit" --vgg "$vgg" --original "$original" --device cuda "${extra[@]}" &
 child=$!
 # a trapped warning can interrupt wait before Python has saved its checkpoint
 while true; do

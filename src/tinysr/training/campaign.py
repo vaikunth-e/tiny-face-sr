@@ -133,17 +133,28 @@ def read_plan(path):
 
 
 def execute_node(
-    plan, node_id, root, data, audit, vgg, original, device="cuda", until_epoch=None
+    plan,
+    node_id,
+    root,
+    data,
+    audit,
+    vgg,
+    original,
+    device="cuda",
+    until_epoch=None,
+    open_ended=False,
+    source_root=None,
 ):
     """Resolve one immutable parent checkpoint and resume exactly one training node"""
     from .campaign_engine import run
 
     plan = read_plan(plan)
     node = next(n for n in plan["nodes"] if n["id"] == node_id)
+    parent_root = Path(source_root) if source_root else Path(root)
     parent = (
         original
         if node["parent"] == "original"
-        else Path(root) / node["parent"] / "ready.pt"
+        else parent_root / node["parent"] / "ready.pt"
         if node["parent"]
         else None
     )
@@ -151,6 +162,7 @@ def execute_node(
         raise FileNotFoundError(
             "Parent preparation is not ready; inspect its Slurm job and log"
         )
+    resume = parent_root / node_id / "last.pt" if source_root else None
     return run(
         node["config"],
         data,
@@ -160,13 +172,21 @@ def execute_node(
         parent,
         device,
         until_epoch,
+        open_ended=open_ended,
+        resume_from=resume if resume and resume.exists() else None,
     )
 
 
 def status(plan, root):
     """Show saved progress without loading multi-gigabyte optimizer checkpoints"""
     result = []
+    receipt = Path(root) / "jobs.json"
+    selected = None
+    if receipt.exists():
+        selected = json.loads(receipt.read_text()).get("policy", {}).get("nodes")
     for node in read_plan(plan)["nodes"]:
+        if selected and node["id"] not in selected:
+            continue
         folder = Path(root) / node["id"]
         import zipfile
 
@@ -175,6 +195,9 @@ def status(plan, root):
         if path.exists():
             with zipfile.ZipFile(path) as archive:
                 progress = json.loads(archive.read("metrics.json"))
+        live = folder / "progress.json"
+        if live.exists():
+            progress.update(json.loads(live.read_text()))
         result.append(
             {
                 "id": node["id"],
@@ -183,6 +206,23 @@ def status(plan, root):
                 "status": progress.get("status", "not_started"),
                 "ready": (folder / "ready.pt").exists(),
                 "checkpoint": (folder / "last.pt").exists(),
+                **{
+                    k: progress[k]
+                    for k in (
+                        "learning_rate",
+                        "updates_per_second",
+                        "seconds_to_validation",
+                        "open_ended",
+                        "updated_unix",
+                        "validation_trends",
+                        "session_elapsed_seconds",
+                        "session_updates_per_second",
+                        "validation_mode",
+                        "validation_measured",
+                        "validation_total",
+                    )
+                    if k in progress
+                },
             }
         )
     print(json.dumps(result, indent=2))
@@ -201,6 +241,9 @@ def submit(
     time_limit="5-00:00:00",
     dry_run=False,
     until_epoch=None,
+    nodes=None,
+    open_ended=False,
+    source_root=None,
 ):
     """Submit one GPU per node with shared-parent dependencies and five-day limits"""
     from .campaign_engine import writer_lock
@@ -221,6 +264,9 @@ def submit(
             time_limit,
             dry_run,
             until_epoch,
+            nodes,
+            open_ended,
+            source_root,
         )
 
 
@@ -237,10 +283,53 @@ def _submit(
     time_limit,
     dry_run,
     until_epoch=None,
+    nodes=None,
+    open_ended=False,
+    source_root=None,
 ):
     """Check the Slurm request and record submitted node IDs and dependency receipts"""
     plan_path = Path(plan).resolve()
     document = read_plan(plan_path)
+    selected = document["nodes"]
+    if nodes:
+        selected = [n for n in selected if n["id"] in nodes]
+        if set(nodes) != {n["id"] for n in selected}:
+            raise ValueError("Unknown selected campaign node")
+    if open_ended and until_epoch is not None:
+        raise ValueError("Choose open-ended training or an epoch endpoint")
+    if source_root:
+        source_root = Path(source_root).resolve()
+        if source_root == root:
+            raise ValueError("Import into a different run root")
+        if any(n["config"]["stage"] == "warm" for n in selected):
+            raise ValueError("Select objective nodes when reusing source outputs")
+        # check every chosen source before submitting any GPU jobs
+        import zipfile
+
+        for node in selected:
+            existing = source_root / node["id"]
+            if (existing / "last.pt").exists():
+                with zipfile.ZipFile(existing / "metrics_only.zip") as archive:
+                    saved_progress = json.loads(archive.read("metrics.json"))
+                if saved_progress["status"] != "schedule_complete":
+                    raise ValueError(
+                        "Wait for the original objective schedule to finish"
+                    )
+            parent = node["parent"]
+            if (
+                parent not in (None, "original")
+                and not (source_root / parent / "ready.pt").exists()
+            ):
+                raise FileNotFoundError("The reconstruction parent is not ready")
+    elif nodes:
+        names = {n["id"] for n in selected}
+        if any(
+            n["parent"] not in (None, "original") and n["parent"] not in names
+            for n in selected
+        ):
+            raise ValueError(
+                "Include the selected nodes' parents or supply --source-root"
+            )
     script = Path(__file__).resolve().parents[3] / "scripts/campaign.slurm"
     paths = [Path(x).resolve() for x in (data, audit, vgg, original)]
     if any(not p.exists() for p in paths):
@@ -286,6 +375,19 @@ def _submit(
         if receipt.exists()
         else {"plan_sha256": sha256(plan_path), "jobs": {}}
     )
+    policy = {
+        "source_root": str(source_root) if source_root else None,
+        "open_ended": open_ended,
+        "nodes": sorted(nodes) if nodes else None,
+    }
+    if (
+        receipt.exists()
+        and saved.get(
+            "policy", {"source_root": None, "open_ended": False, "nodes": None}
+        )
+        != policy
+    ):
+        raise ValueError("Submission policy changed; use another run root")
     if saved["plan_sha256"] != sha256(plan_path):
         raise ValueError("Submission plan changed; use a new run root for another plan")
     jobs = dict(saved["jobs"])
@@ -293,7 +395,7 @@ def _submit(
     if until_epoch and not dry_run:
         import zipfile
 
-        for node in document["nodes"]:
+        for node in selected:
             if node["config"]["stage"] == "warm" or node["id"] in jobs:
                 continue
             with zipfile.ZipFile(root / node["id"] / "metrics_only.zip") as archive:
@@ -305,7 +407,7 @@ def _submit(
                 raise ValueError(
                     "Extensions require finished objective schedules and a later epoch target"
                 )
-    for node in document["nodes"]:
+    for node in selected:
         name, parent = node["id"], node["parent"]
         if until_epoch and node["config"]["stage"] == "warm":
             continue
@@ -334,11 +436,15 @@ def _submit(
             options.append(f"--constraint={constraint}")
         if account:
             options.append(f"--account={account}")
-        if parent not in (None, "original") and not until_epoch:
+        if parent not in (None, "original") and not until_epoch and not source_root:
             options.append(f"--dependency=afterok:{jobs[parent]}")
         arguments = [str(script), str(plan_path), name, str(root), *map(str, paths)]
         if until_epoch:
-            arguments.append(str(until_epoch))
+            arguments.extend(("--until-epoch", str(until_epoch)))
+        if open_ended:
+            arguments.append("--open-ended")
+        if source_root:
+            arguments.extend(("--source-root", str(source_root)))
         command = options + arguments
         if dry_run:
             import shlex
@@ -351,7 +457,10 @@ def _submit(
                 raise ValueError("Unexpected Slurm submission response")
         jobs[name] = job
         if not dry_run:
-            write_json(receipt, {"plan_sha256": saved["plan_sha256"], "jobs": jobs})
+            write_json(
+                receipt,
+                {"plan_sha256": saved["plan_sha256"], "jobs": jobs, "policy": policy},
+            )
         print(f"{name}: {job}", flush=True)
     return jobs
 

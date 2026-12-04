@@ -130,3 +130,34 @@ python -m tinysr camera run --port CAMERA_PORT --output work/device_check --mode
 ```
 
 Place the verified C16 INT8 file at `/tinysr_rt1062/c16/residual_int8.tflite` on the camera, or supply `--model-path`. `camera run` sends a temporary MicroPython program; detection, interpolation, C16 inference and final JPEG creation run on the camera. Use `--mode manual --manual X Y WIDTH HEIGHT` to bypass its center-based detector, or `--mode bicubic` for interpolation alone. Desktop YuNet face detection and the camera's FOMO center detector are separate implementations.
+
+## Continue a campaign until review supports stopping
+
+Deploy updated source into a separate cluster checkout. `scripts/campaign_continue.sh` reads the original campaign through `TINYSR_SOURCE_CAMPAIGN`, uses the same `TINYSR_DATA`, and writes to a new `TINYSR_CAMPAIGN`. Pass the chosen objective identifiers as arguments. It queues a CUDA preflight and a dispatcher, then one GPU job per selected identifier. Each allocation requests five days and resumes after a checkpointed wall-time pause.
+
+```bash
+export TINYSR_SOURCE_CAMPAIGN=/path/to/original_campaign
+export TINYSR_CAMPAIGN=/path/to/dense_continuation
+bash scripts/campaign_continue.sh dense_3_gan dense_8_gan
+```
+
+A selected objective with no previous training starts from its completed reconstruction parent. A completed objective imports its full training state into the new output directory. Import checks configuration, data, assets, runtime and generator code, records the former trainer fingerprints, and permits the reviewed trainer update. Subsequent resumes require exact fingerprints again. The original campaign must finish writing a selected checkpoint before import. Its saved outputs remain the comparison baseline.
+
+`--open-ended` removes the objective epoch endpoint. The existing learning-rate milestones still apply, reaching 0.00000625 after update 300000 under the default configuration. Validation remains once per epoch. The code does not automatically stop on a GAN plateau or change its losses. `progress.json` shows current phase, recent session throughput, time to the next validation, learning rate, and validation trends. It updates every 25 training updates and every 25 validation examples. No estimate of eventual completion is possible for an open-ended run.
+
+The trend report compares the best result in the latest five validations with the best before that window. Relative improvement below 0.1% raises a review indicator independently for each metric. The indicator is guidance for inspecting the fixed review images, not an automatic convergence declaration. Session throughput includes validation and checkpoint time since startup; inherited `training_seconds` records update work only. Scheduler state remains authoritative after abrupt process or node failure.
+
+```bash
+python -m tinysr campaign status --plan ORIGINAL_CAMPAIGN/plan.json --root NEW_CAMPAIGN/runs
+python -m tinysr campaign control --root NEW_CAMPAIGN/runs --node dense_8_gan --action stop
+```
+
+A stop request is checked between complete updates and validation images. The trainer saves the complete checkpoint, reports `stopped_by_request`, and exits successfully without requeueing. Clear the request with `--action resume`, wait for the stopped job to leave the queue, then run `scontrol requeue JOB_ID` to resume its allocation. Requeue permission depends on the cluster. Never use the resume action on a process that is still stopping.
+
+For a matched comparison, `campaign capture` requires every named objective's validation and snapshot at the specified update. It freezes numeric histories through that update into `metrics_only.zip` and available FFHQ panels from the initial, midpoint and matched epochs into `review.zip`. It adds contact sheets showing all selected models on the same three validation faces. Original sheets preserve full resolution. Contact sheets use tiles up to 384 pixels for navigation. These three faces support visual inspection; quantitative validation uses the full validation set. The capture performs no new inference and adds no model weights to the ZIPs. A local receipt records checkpoint paths and hashes outside both ZIPs.
+
+```bash
+python -m tinysr campaign capture --plan ORIGINAL_CAMPAIGN/plan.json --root ORIGINAL_CAMPAIGN/runs --output work/comparison_400k --step 400000 --nodes small_8_pixel small_8_perceptual small_8_gan
+```
+
+Capture requires a new output path and publishes the folder only after the complete export succeeds. `campaign collect` remains available for numeric reports from the newest saved states, including later open-ended training.
