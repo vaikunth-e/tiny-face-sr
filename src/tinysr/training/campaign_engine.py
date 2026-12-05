@@ -78,7 +78,7 @@ def writer_lock(path):
 
 def inference_state(model, config, state):
     """Keep inference artifacts independent of optimizer and discriminator state"""
-    return {
+    result = {
         "schema": "tinysr.generator.v1",
         "model_config": config["model"],
         "model_state": model.state_dict(),
@@ -89,6 +89,11 @@ def inference_state(model, config, state):
         "weight_selection": "ema",
         "ema_decay": config["ema_decay"],
     }
+    if config.get("identity_training"):
+        from .campaign_identity import public_config
+
+        result["identity_training"] = public_config(config["identity_training"])
+    return result
 
 
 def export(output, config, state):
@@ -119,6 +124,11 @@ def export(output, config, state):
         "hardware_execution": "desktop_or_cluster",
         "camera_performance_measured": False,
     }
+    if config.get("identity_training"):
+        from .campaign_identity import public_config
+
+        record["identity_training"] = public_config(config["identity_training"])
+        record["initialization_step"] = state["initialization_step"]
     temporary = Path(output) / "metrics_only.tmp"
     with zipfile.ZipFile(temporary, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr(
@@ -128,7 +138,17 @@ def export(output, config, state):
     temporary.replace(Path(output) / "metrics_only.zip")
 
 
-def evaluate(model, dataset, features, perceptual_metric, device, output, epoch, pause):
+def evaluate(
+    model,
+    dataset,
+    features,
+    perceptual_metric,
+    device,
+    output,
+    epoch,
+    pause,
+    feedback=None,
+):
     """Evaluate fixed validation-only inputs and save a few local labeled panels"""
     model.eval()
     totals = {}
@@ -173,6 +193,10 @@ def evaluate(model, dataset, features, perceptual_metric, device, output, epoch,
                         "lpips": float(perceptual_metric(prediction, high)),
                     }
                 )
+                if feedback is not None:
+                    records[-1].update(
+                        feedback.measure(prediction, low, base, high, (index, mode))
+                    )
                 if index < 3:
                     images = [
                         Image.fromarray(
@@ -196,16 +220,21 @@ def evaluate(model, dataset, features, perceptual_metric, device, output, epoch,
                 if index % 25 == 0:
                     validation_progress(output, mode, index + 1, len(dataset))
                     print(f"Validation {mode} {index + 1}/{len(dataset)}", flush=True)
-            for key in (
-                "l1",
-                "psnr",
-                "feature",
-                "lpips",
-                "bicubic_l1",
-                "original_enlarged_l1",
-            ):
+            for key in records[0]:
                 totals[f"{mode}_{key}"] = sum(row[key] for row in records) / len(
                     records
+                )
+            if feedback is not None:
+                # retain paired face scores locally for confidence intervals and review
+                write_json(
+                    Path(output)
+                    / "local_only"
+                    / "identity"
+                    / f"epoch_{epoch:03}_{mode}.json",
+                    [
+                        {"id": int(dataset.rows[i]["id"]), **row}
+                        for i, row in enumerate(records)
+                    ],
                 )
     return totals
 
@@ -224,6 +253,7 @@ def run(
     metrics_factory=AlexLPIPS,
     open_ended=False,
     resume_from=None,
+    feedback_factory=None,
 ):
     """Train until the requested epoch, a warmup plateau, or a resumable pause"""
     output = Path(output)
@@ -257,6 +287,7 @@ def run(
                 pause,
                 open_ended,
                 resume_from,
+                feedback_factory,
             )
             return (
                 130
@@ -296,6 +327,7 @@ def _execute(
     pause,
     open_ended=False,
     resume_from=None,
+    feedback_factory=None,
 ):
     """Train one identified node with saved optimizer, EMA and sample-position state"""
     if open_ended and (until_epoch is not None or cfg["stage"] == "warm"):
@@ -330,6 +362,13 @@ def _execute(
     )
     features = features_factory(vgg).to(device).eval()
     perceptual_metric = metrics_factory(Path(vgg).parent).to(device).eval()
+    feedback = None
+    if cfg.get("identity_training"):
+        from .campaign_identity import IdentityFeedback
+
+        feedback = (feedback_factory or IdentityFeedback)(
+            cfg["identity_training"], device
+        )
     optimizer = torch.optim.Adam(
         model.parameters(), lr=cfg["learning_rate"], betas=(0.9, 0.99)
     )
@@ -445,6 +484,26 @@ def _execute(
             )
         if parent:
             initialize(model, cfg["model"], parent)
+        if feedback is not None:
+            # a new identity objective forks weights, never resumes an old objective's counters
+            fork = torch.load(
+                cfg["identity_training"]["checkpoint"],
+                map_location="cpu",
+                weights_only=True,
+            )
+            previous = fork["identity"]
+            if (
+                previous["config"]["model"] != cfg["model"]
+                or previous["config"]["objective"] != "gan"
+                or any(previous[k] != identity[k] for k in ("pairs", "audit", "vgg"))
+                or fork["state"]["status"] != "schedule_complete"
+            ):
+                raise ValueError(
+                    "Identity fine-tuning requires a matching completed GAN and dataset"
+                )
+            model.load_state_dict(fork["model"], strict=True)
+            discriminator.load_state_dict(fork["discriminator"], strict=True)
+            state["initialization_step"] = fork["state"]["step"]
         output.mkdir(parents=True)
         write_json(output / "identity.json", identity)
         # discriminator construction must not change the matched branches' patch stream
@@ -454,7 +513,15 @@ def _execute(
     averaged = deepcopy(model).eval().requires_grad_(False)
     if importing or last.exists():
         averaged.load_state_dict(saved["ema"], strict=True)
-    training = CampaignPairs(
+    elif feedback is not None:
+        averaged.load_state_dict(fork["ema"], strict=True)
+        del fork
+    training_class = CampaignPairs
+    if feedback is not None and cfg["identity_training"]["method"] == "shuffled":
+        from .campaign_identity import ShuffledPairs
+
+        training_class = ShuffledPairs
+    training = training_class(
         data, training_rows, cfg["model"]["scale"], cfg["input_size"], cfg["seed"], True
     )
     validation = CampaignPairs(
@@ -526,9 +593,9 @@ def _execute(
             "d_optimizer": d_optimizer.state_dict() if discriminator else None,
             "state": state,
             "rng": torch.get_rng_state(),
-            "cuda_rng": torch.cuda.get_rng_state_all()
-            if device.startswith("cuda")
-            else [],
+            "cuda_rng": (
+                torch.cuda.get_rng_state_all() if device.startswith("cuda") else []
+            ),
         }
         atomic_save(last, saved)
         atomic_save(output / "latest.pt", inference_state(averaged, cfg, state))
@@ -546,6 +613,7 @@ def _execute(
             output,
             state["epoch"],
             pause,
+            **({"feedback": feedback} if feedback is not None else {}),
         )
         if metrics is None:
             return False
@@ -576,12 +644,24 @@ def _execute(
         if metrics["direct_lpips"] < state["best_lpips"]:
             state["best_lpips"] = metrics["direct_lpips"]
             atomic_save(output / "best_lpips.pt", inference_state(averaged, cfg, state))
+        if feedback is not None:
+            if metrics["direct_identity_cosine"] > state.get(
+                "best_identity", -math.inf
+            ):
+                state["best_identity"] = metrics["direct_identity_cosine"]
+                atomic_save(
+                    output / "best_identity.pt", inference_state(averaged, cfg, state)
+                )
         atomic_save(
             output / "snapshots" / f"epoch_{state['epoch']:03}.pt",
             inference_state(averaged, cfg, state),
         )
         state["epoch_sums"], state["epoch_batches"] = {}, 0
         write_json(output / "history.json", state["history"])
+        if feedback is not None:
+            from .campaign_identity import prune_reviews
+
+            prune_reviews(output, state["history"])
         print(json.dumps(row), flush=True)
         print("Validation review " + json.dumps(trends(state["history"])), flush=True)
         report("running")
@@ -603,9 +683,7 @@ def _execute(
     target = (
         math.inf
         if open_ended
-        else until_epoch
-        if until_epoch is not None
-        else default_target
+        else until_epoch if until_epoch is not None else default_target
     )
     if target < 1:
         raise ValueError("Epoch target must be positive")
@@ -662,9 +740,8 @@ def _execute(
                     "discriminator": 0.0,
                 }
                 for _ in range(accumulation):
-                    low, base, high = [
-                        v.to(device, non_blocking=True) for v in next(loader)
-                    ]
+                    batch = [v.to(device, non_blocking=True) for v in next(loader)]
+                    low, base, high = batch[:3]
                     prediction = model(low, base)
                     pp, hp, bp = patch_triplet(
                         prediction, high, base, cfg["patch_size"]
@@ -703,10 +780,21 @@ def _execute(
                         + weights["perceptual"] * perceptual
                         + ramp * weights["adversarial"] * adv
                     )
+                    identity_loss = pixel.new_zeros(())
+                    if feedback is not None:
+                        identity_loss = cfg["identity_training"][
+                            "weight"
+                        ] * feedback.loss(prediction, low, base, high, batch[3:])
+                        loss = loss + identity_loss
+                        totals["identity"] = (
+                            totals.get("identity", 0.0)
+                            + float(identity_loss.detach()) / accumulation
+                        )
                     if state["step"] % per_epoch == 0:
                         for label, term in (
                             ("pixel_gradient", pixel),
                             ("perceptual_gradient", weights["perceptual"] * perceptual),
+                            ("identity_gradient", identity_loss),
                             (
                                 "adversarial_gradient",
                                 ramp * weights["adversarial"] * adv,

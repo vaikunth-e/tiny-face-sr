@@ -74,6 +74,12 @@ Use `campaign submit --help` for direct submission, dry runs and continuation th
 
 ## Review saved models
 
+For identity-aware fine-tuning, see [Identity-aware GAN training](identity_training.md).
+`scripts/campaign_identity_start.sh` uses the existing `TINYSR_SOURCE_CAMPAIGN`,
+`TINYSR_CAMPAIGN`, `TINYSR_DATA` and `TINYSR_PYTHON` variables. It prepares shared
+assets, runs a CUDA preflight for all twelve comparisons, then submits independent
+open-ended GPU jobs. Keep its source and environment separate from active runs.
+
 For a controlled reconstruction at the original crop dimensions:
 
 ```sh

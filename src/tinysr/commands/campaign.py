@@ -15,6 +15,17 @@ def register(sub):
     cp.add_argument("--candidates", nargs="+")
     cv = ca.add_parser("assets")
     cv.add_argument("--vgg", type=Path, required=True)
+    ci = ca.add_parser("identity-assets", help="fetch the two frozen face recognizers")
+    ci.add_argument("--output", type=Path, required=True)
+    ip = ca.add_parser(
+        "identity-plan", help="fork matched identity comparisons from completed GANs"
+    )
+    ip.add_argument("--source", type=Path, required=True)
+    ip.add_argument("--output", type=Path, required=True)
+    ip.add_argument("--assets", type=Path, required=True)
+    ip.add_argument("--scales", nargs="+", type=int, choices=(3, 8), default=[3, 8])
+    ip.add_argument("--weight", type=float, default=0.05)
+    ip.add_argument("--seed", type=int, default=1337)
     cd = ca.add_parser("audit")
     cd.add_argument("--data", type=Path, required=True)
     cd.add_argument("--output", type=Path, required=True)
@@ -82,7 +93,15 @@ def handle(a):
     """Run the selected operation and return its process exit status"""
     from tinysr.training import campaign
 
-    if a.action == "control":
+    if a.action == "identity-assets":
+        from tinysr.training.campaign_identity import fetch_assets
+
+        fetch_assets(a.output)
+    elif a.action == "identity-plan":
+        from tinysr.training.campaign_identity_plan import prepare
+
+        prepare(a.source, a.output, a.assets, a.scales, a.weight, a.seed)
+    elif a.action == "control":
         from tinysr.training.campaign_progress import control
 
         control(a.root, a.node, a.control_action)

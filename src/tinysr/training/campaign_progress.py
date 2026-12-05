@@ -13,16 +13,29 @@ def trends(history, window=5, relative=0.001):
     if len(history) <= window:
         return result
     for key in history[-1]:
-        if not key.endswith(("_l1", "_lpips", "_feature", "_psnr")):
+        if not key.endswith(
+            (
+                "_l1",
+                "_lpips",
+                "_feature",
+                "_psnr",
+                "_identity_cosine",
+                "_identity_shortfall",
+                "_identity_decline_fraction",
+            )
+        ):
+            continue
+        if "_pixel_identity_" in key or "_bicubic_identity_" in key:
             continue
         if key.startswith(("train_", "two_step_bicubic", "direct_bicubic")):
             continue
         values = [row[key] for row in history if key in row]
         if len(values) <= window:
             continue
-        best = max if key.endswith("_psnr") else min
+        higher = key.endswith(("_psnr", "_identity_cosine"))
+        best = max if higher else min
         before, recent = best(values[:-window]), best(values[-window:])
-        gain = recent - before if key.endswith("_psnr") else before - recent
+        gain = recent - before if higher else before - recent
         fraction = gain / max(abs(before), 1e-12)
         result[key] = {
             "current": values[-1],
@@ -55,9 +68,9 @@ def publish(output, cfg, state, phase, open_ended=False, **details):
             "learning_rate": state["learning_rate"],
             "training_seconds": seconds,
             "updates_per_second": rate,
-            "seconds_to_validation": remaining / rate
-            if rate and remaining is not None
-            else None,
+            "seconds_to_validation": (
+                remaining / rate if rate and remaining is not None else None
+            ),
             "comparison_updates": cfg["total_updates"],
             "open_ended": open_ended,
             "validation_trends": trends(state["history"]),

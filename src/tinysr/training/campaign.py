@@ -154,9 +154,7 @@ def execute_node(
     parent = (
         original
         if node["parent"] == "original"
-        else parent_root / node["parent"] / "ready.pt"
-        if node["parent"]
-        else None
+        else parent_root / node["parent"] / "ready.pt" if node["parent"] else None
     )
     if parent and not Path(parent).is_file():
         raise FileNotFoundError(
@@ -352,6 +350,15 @@ def _submit(
             raise ValueError(
                 "Run the matching CUDA preflight in the campaign preflight directory first"
             )
+        identity_nodes = {
+            n["id"] for n in selected if n["config"].get("identity_training")
+        }
+        if identity_nodes and identity_nodes != {
+            r["id"] for r in proof.get("identity_cases", [])
+        }:
+            raise ValueError(
+                "Run the identity gradient preflight for every selected comparison"
+            )
         subprocess.run(["scontrol", "show", "partition", partition], check=True)
         subprocess.run(
             [
@@ -525,9 +532,9 @@ def preflight(plan, vgg, output, device="cuda"):
             "seconds": time.monotonic() - began,
             "loss": float(loss.detach()),
             "lpips": perceptual_distance,
-            "peak_allocated_bytes": torch.cuda.max_memory_allocated()
-            if device.startswith("cuda")
-            else None,
+            "peak_allocated_bytes": (
+                torch.cuda.max_memory_allocated() if device.startswith("cuda") else None
+            ),
         }
         results.append(record)
         print(json.dumps(record), flush=True)
@@ -535,6 +542,11 @@ def preflight(plan, vgg, output, device="cuda"):
         gc.collect()
         if device.startswith("cuda"):
             torch.cuda.empty_cache()
+    identity_cases = []
+    if any(n["config"].get("identity_training") for n in read_plan(plan)["nodes"]):
+        from .campaign_identity import preflight_identity
+
+        identity_cases = preflight_identity(read_plan(plan), features, device)
     write_json(
         output / "preflight.json",
         {
@@ -544,6 +556,7 @@ def preflight(plan, vgg, output, device="cuda"):
             "vgg_sha256": sha256(vgg),
             "metric_assets": {name: sha256(Path(vgg).parent / name) for name in ASSETS},
             "results": results,
+            "identity_cases": identity_cases,
         },
     )
 
