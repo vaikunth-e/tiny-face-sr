@@ -47,7 +47,10 @@ def register(sub):
     control = ca.add_parser("control")
     control.add_argument("--root", type=Path, required=True)
     control.add_argument("--node", required=True)
-    control.add_argument("--action", choices=("stop", "resume"), required=True)
+    # keep the stop/resume choice separate from the campaign subcommand
+    control.add_argument(
+        "--action", dest="control_action", choices=("stop", "resume"), required=True
+    )
     capture = ca.add_parser(
         "capture", help="freeze matched checkpoint metrics and existing review images"
     )
@@ -82,7 +85,7 @@ def handle(a):
     if a.action == "control":
         from tinysr.training.campaign_progress import control
 
-        control(a.root, a.node, a.action)
+        control(a.root, a.node, a.control_action)
     elif a.action == "capture":
         from tinysr.evaluation.campaign_capture import capture
 
