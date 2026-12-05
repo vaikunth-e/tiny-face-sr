@@ -709,6 +709,12 @@ def test_import_keeps_gan_state_and_open_ended_crosses_schedule(tmp_path):
     saved = torch.load(source, weights_only=True)
     # simulate a reviewed trainer update while preserving model and data identities
     saved["identity"]["code"]["campaign_engine.py"] = "earlier trainer"
+    saved["identity"]["code"]["face_sr.py"] = (
+        "dfe1b67219a0e58380b7f0152639df17abe80843cd793d8cf60493bdbe3f2c75"
+    )
+    saved["identity"]["code"]["generative.py"] = (
+        "6ebd2a081b338dbbb7186b9605424fe7746dd846a6220063cf88c98af47c29b2"
+    )
     torch.save(saved, source)
     original_hash = sha256(source)
     assert (
@@ -755,6 +761,20 @@ def test_import_keeps_gan_state_and_open_ended_crosses_schedule(tmp_path):
             **options,
         )
     assert not (tmp_path / "invalid").exists()
+    saved["identity"]["code"]["generative.py"] = "unknown architecture source"
+    torch.save(saved, source)
+    with pytest.raises(ValueError, match="incompatible"):
+        engine.run(
+            cfg,
+            root,
+            receipt,
+            tmp_path / "unknown",
+            asset,
+            open_ended=True,
+            resume_from=source,
+            **options,
+        )
+    assert not (tmp_path / "unknown").exists()
 
 
 def test_file_stop_during_validation_exits_without_requeue_and_resumes(

@@ -377,6 +377,11 @@ def _execute(
         "epoch_sums": {},
         "epoch_batches": 0,
     }
+    # verified legacy files differ only in formatting, docstrings and an unused import
+    legacy_generator_hashes = {
+        "face_sr.py": "dfe1b67219a0e58380b7f0152639df17abe80843cd793d8cf60493bdbe3f2c75",
+        "generative.py": "6ebd2a081b338dbbb7186b9605424fe7746dd846a6220063cf88c98af47c29b2",
+    }
     importing = resume_from is not None and not last.exists()
     if importing and output.exists():
         receipt = output / "import.json"
@@ -396,7 +401,8 @@ def _execute(
             expected = {k: v for k, v in identity.items() if k != "code"}
             observed = {k: v for k, v in previous_identity.items() if k != "code"}
             if expected != observed or any(
-                previous_identity["code"].get(name) != code[name]
+                previous_identity["code"].get(name)
+                not in (code[name], legacy_generator_hashes[name])
                 for name in ("generative.py", "face_sr.py")
             ):
                 raise ValueError(
