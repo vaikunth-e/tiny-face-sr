@@ -29,7 +29,9 @@ report = {
 
 try:
     gc.collect()
-    report["stages"].append({"stage": "before_load", **memory()})
+    snapshot = memory()
+    snapshot["stage"] = "before_load"
+    report["stages"].append(snapshot)
     fs = os.statvfs("/")
     report["filesystem_total_bytes"] = int(fs[0] * fs[2])
     report["filesystem_free_bytes"] = int(fs[0] * fs[4])
@@ -60,7 +62,9 @@ try:
             size *= dimension
         output_values += size
     report["firmware_float_output_copy_bytes_derived"] = 4 * output_values
-    report["stages"].append({"stage": "after_load", **memory()})
+    snapshot = memory()
+    snapshot["stage"] = "after_load"
+    report["stages"].append(snapshot)
     if len(model.input_shape) != 1 or model.input_dtype[0] not in ("b", "B"):
         raise ValueError("This benchmark accepts one 8-bit integer input")
 
@@ -93,7 +97,9 @@ try:
     report["timing_includes_firmware_float_output_conversion"] = True
     report["timing_excludes_between_repeat_gc"] = True
     report["predict_excluding_fill_ms"] = [max(0, a - b) for a, b in zip(times, fills)]
-    report["stages"].append({"stage": "after_predictions", **memory()})
+    snapshot = memory()
+    snapshot["stage"] = "after_predictions"
+    report["stages"].append(snapshot)
     report["status"] = "complete"
 except Exception as error:
     # retain detailed errors only in the private console, not the anonymous report
