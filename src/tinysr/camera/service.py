@@ -21,7 +21,8 @@ class CameraClient:
             from serial import Serial
 
             serial_factory = Serial
-        self.port = serial_factory(port, baudrate=921600, timeout=0.1, write_timeout=3)
+        # 921600 selects OpenMV's debug protocol instead of the resident USB stream
+        self.port = serial_factory(port, baudrate=115200, timeout=0.1, write_timeout=3)
         self.timeout, self.sequence = timeout, 0
         self.session = token_hex(8)
         self.closed = False

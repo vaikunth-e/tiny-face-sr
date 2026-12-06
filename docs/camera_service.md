@@ -75,6 +75,8 @@ Completed files become visible only after a temporary file is renamed. A failed 
 
 `CameraClient` in `camera/service.py` owns one serial connection. Its context manager checks the service version. `files(group)` lists names; `preview()` returns a Pillow image. `request()` sends `capture`, `read` or `upscale` and returns metadata plus payload bytes. Callers serialize requests; the GUI worker already does this. No network server, credentials, arbitrary code execution or file-upload command is added.
 
+The resident client opens USB serial at 115200 to use the ordinary data stream. OpenMV reserves 921600 for its IDE/debug protocol, which cannot receive this application's JSON requests. The existing desktop USBDBG client continues to use that debug setting. The virtual serial setting does not set the USB bus's transfer speed; measure displayed FPS with the benchmark.
+
 Each request is one JSON line with a sequence ID. Each reply has a `TSR1` JSON header, a byte count and a SHA-256 digest, followed by that many binary bytes. The host checks the ID, size limit and digest. A corrupt or incomplete transfer closes the connection so leftover bytes cannot become a later reply. Camera errors are reported as errors, not substituted images. SHA-256 detects transfer corruption; it is not authentication.
 
 `device/openmv/service.py` implements storage and command dispatch without importing desktop packages. `service_boot.py` initializes the sensor and adapts OpenMV image operations. `camera/service_viewer.py` owns the Tk widgets and worker. The existing `camera view` command chooses the appropriate viewer mode. Training code and running cluster jobs are unchanged.

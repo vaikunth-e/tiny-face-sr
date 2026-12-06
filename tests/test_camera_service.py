@@ -91,6 +91,23 @@ def client_for(service):
     return client, wire
 
 
+def test_resident_handshake_uses_plain_usb_mode(service):
+    class ModeSwitchingUSB(Loopback):
+        def __init__(self, _, *, baudrate, **options):
+            super().__init__(service)
+            self.debug_mode = baudrate in (921600, 12000000)
+
+        def write(self, data):
+            # reserved settings route bytes to firmware rather than to the Python app
+            if self.debug_mode:
+                raise AssertionError("Resident JSON reached the OpenMV debug protocol")
+            return super().write(data)
+
+    with CameraClient("fixture", serial_factory=ModeSwitchingUSB) as camera:
+        assert camera.status["protocol"] == "tinysr.camera.v1"
+        assert camera.preview().size == (320, 240)
+
+
 def test_camera_files_survive_client_disconnect_and_results_keep_original(service):
     client, wire = client_for(service)
     with client:
