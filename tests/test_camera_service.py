@@ -1,13 +1,97 @@
 """Exercise the real wire protocol and storage rules with simulated board hardware"""
 
 from hashlib import sha256
+import builtins
 import json
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
 
 from tinysr.camera.service import CameraClient, prepare_app
 from tinysr.device.openmv.service import CameraService, serve, safe_name
+
+
+def rt1062_boot():
+    """Load the actual boot module with core stream APIs and no pyb dependency"""
+    from importlib.resources import files
+
+    class Input:
+        def __init__(self):
+            self.data = bytearray()
+
+        def read(self, size):
+            # an oversized blocking console read must never wait for unsent bytes
+            assert size == 1 and self.data
+            part = bytes(self.data[:size])
+            del self.data[:size]
+            return part
+
+    class Output:
+        def __init__(self):
+            self.data = bytearray()
+            self.connected = True
+
+        def write(self, data):
+            # force short writes and preserve all byte values without text conversion
+            assert not isinstance(data, str)
+            count = min(7, len(data))
+            self.data.extend(data[:count])
+            return count
+
+    class Poll:
+        def register(self, stream, mask):
+            self.stream, self.mask = stream, mask
+
+        def poll(self, timeout):
+            ready = bool(self.stream.data) if self.mask == 1 else self.stream.connected
+            return [(self.stream, self.mask)] if ready else []
+
+    reader, writer = Input(), Output()
+    keyboard, sensor_calls, started = [], [], []
+
+    def stat(path):
+        if path != "/TinyFaceSR/config.json":
+            raise OSError("missing")
+        return ()
+
+    modules = {
+        "sys": SimpleNamespace(
+            stdin=SimpleNamespace(buffer=reader),
+            stdout=SimpleNamespace(buffer=writer),
+            path=[],
+        ),
+        "os": SimpleNamespace(stat=stat),
+        "select": SimpleNamespace(poll=Poll, POLLIN=1, POLLOUT=4),
+        "micropython": SimpleNamespace(kbd_intr=keyboard.append),
+        "sensor": SimpleNamespace(
+            RGB565="rgb565",
+            QVGA="qvga",
+            reset=lambda: sensor_calls.append("reset"),
+            set_pixformat=lambda value: sensor_calls.append(value),
+            set_framesize=lambda value: sensor_calls.append(value),
+            skip_frames=lambda **kwargs: sensor_calls.append(kwargs),
+        ),
+        "image": SimpleNamespace(),
+        "service": SimpleNamespace(
+            CameraService=lambda root, hardware: (root, hardware),
+            serve=lambda service, usb, clock: started.append((service, usb, clock)),
+        ),
+    }
+
+    def load(name, *args, **kwargs):
+        if name == "pyb":
+            raise ImportError("no module named 'pyb'")
+        return (
+            modules[name]
+            if name in modules
+            else builtins.__import__(name, *args, **kwargs)
+        )
+
+    namespace = {"__builtins__": {**vars(builtins), "__import__": load}}
+    source = files("tinysr.device.openmv").joinpath("service_boot.py").read_text()
+    exec(compile(source, "service_boot.py", "exec"), namespace)
+    return namespace, reader, writer, keyboard, sensor_calls, started
 
 
 class Clock:
@@ -106,6 +190,67 @@ def test_resident_handshake_uses_plain_usb_mode(service):
     with CameraClient("fixture", serial_factory=ModeSwitchingUSB) as camera:
         assert camera.status["protocol"] == "tinysr.camera.v1"
         assert camera.preview().size == (320, 240)
+
+
+def test_rt1062_startup_imports_and_runs_without_pyb():
+    namespace, _, _, keyboard, sensor_calls, started = rt1062_boot()
+    namespace["start"]()
+    assert keyboard == [-1]
+    assert sensor_calls == ["reset", "rgb565", "qvga", {"time": 1000}]
+    assert len(started) == 1
+    assert started[0][0][0] == "/TinyFaceSR"
+    assert isinstance(started[0][1], namespace["USBStream"])
+
+
+def test_rt1062_console_reads_only_ready_bytes():
+    namespace, reader, *_ = rt1062_boot()
+    usb = namespace["USBStream"]()
+    assert usb.recv(256, timeout=10) == b""
+    reader.data.extend(bytes(range(256)))
+    assert usb.recv(3) == b"\x00\x01\x02"
+    assert usb.recv(256) == bytes(range(3, 256))
+    assert usb.recv(256) == b""
+
+
+def test_rt1062_binary_reply_preserves_jpeg_control_bytes_and_short_writes():
+    from tinysr.device.openmv.service import reply
+
+    namespace, _, writer, *_ = rt1062_boot()
+    payload = bytes(range(256)) * 3
+    reply(namespace["USBStream"](), "fixture/1", {}, payload)
+    line, actual = bytes(writer.data).split(b"\n", 1)
+    metadata = json.loads(line[5:])
+    assert actual == payload
+    assert metadata["bytes"] == len(payload)
+    assert metadata["sha256"] == sha256(payload).hexdigest()
+
+
+def test_rt1062_disconnected_writer_reports_no_progress():
+    namespace, _, writer, *_ = rt1062_boot()
+    writer.connected = False
+    assert namespace["USBStream"]().send(b"data", timeout=1) == 0
+    assert not writer.data
+
+
+def test_resident_protocol_runs_through_rt1062_stream_adapter(service):
+    namespace, reader, writer, *_ = rt1062_boot()
+    usb = namespace["USBStream"]()
+
+    class Wire(Loopback):
+        def __init__(self):
+            super().__init__(service)
+            self.incoming, self.outgoing = reader.data, writer.data
+
+        def write(self, data):
+            reader.data.extend(data)
+            serve(service, usb, Clock(), iterations=1)
+            return len(data)
+
+    wire = Wire()
+    with CameraClient("fixture", serial_factory=lambda *_, **__: wire) as camera:
+        assert camera.status["protocol"] == "tinysr.camera.v1"
+        assert camera.preview().size == (320, 240)
+        assert camera.files("models") == ["c16-4x.tflite"]
 
 
 def test_camera_files_survive_client_disconnect_and_results_keep_original(service):

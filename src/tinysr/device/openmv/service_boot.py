@@ -5,7 +5,40 @@ import sys
 import time
 import sensor
 import image
-from pyb import USB_VCP
+import select
+import micropython
+
+
+class USBStream:
+    """Adapt binary console streams to the resident command loop on the RT1062"""
+
+    def __init__(self):
+        # binary streams preserve JPEG bytes instead of translating line endings
+        self.reader = sys.stdin.buffer
+        self.writer = sys.stdout.buffer
+        self.read_ready = select.poll()
+        self.read_ready.register(self.reader, select.POLLIN)
+        self.write_ready = select.poll()
+        self.write_ready.register(self.writer, select.POLLOUT)
+
+    def recv(self, size, *, timeout=10):
+        # a stream read waits for its requested count, so consume only ready bytes
+        events = self.read_ready.poll(timeout)
+        data = bytearray()
+        while len(data) < size and any(event[1] & select.POLLIN for event in events):
+            part = self.reader.read(1)
+            if not part:
+                break
+            data.extend(part)
+            events = self.read_ready.poll(0)
+        return bytes(data)
+
+    def send(self, data, *, timeout=2000):
+        # the protocol handles short writes and treats no progress as a disconnect
+        events = self.write_ready.poll(timeout)
+        if not any(event[1] & select.POLLOUT for event in events):
+            return 0
+        return self.writer.write(memoryview(data)[:256]) or 0
 
 
 class Hardware:
@@ -75,6 +108,7 @@ def start():
     sys.path.insert(0, root + "/app")
     from service import CameraService, serve
 
-    usb = USB_VCP()
-    usb.setinterrupt(-1)
+    # the RT1062 has no pyb module; use its existing MicroPython USB console
+    micropython.kbd_intr(-1)
+    usb = USBStream()
     serve(CameraService(root, Hardware()), usb, time)

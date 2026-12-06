@@ -81,4 +81,6 @@ Each request is one JSON line with a sequence ID. Each reply has a `TSR1` JSON h
 
 `device/openmv/service.py` implements storage and command dispatch without importing desktop packages. `service_boot.py` initializes the sensor and adapts OpenMV image operations. `camera/service_viewer.py` owns the Tk widgets and worker. The existing `camera view` command chooses the appropriate viewer mode. Training code and running cluster jobs are unchanged.
 
+The RT1062 transport uses `sys.stdin.buffer` and `sys.stdout.buffer`, with `select.poll()` to check readiness. Its firmware does not provide the STM32-specific `pyb.USB_VCP` class. Reads consume only ready bytes because a larger console read can wait for the entire requested count. Binary output avoids newline conversion inside JPEG data. `micropython.kbd_intr(-1)` disables the console's Ctrl-C interrupt while the service owns the stream.
+
 Before making camera mode the default, verify cold boot, preview FPS, capture/open/reconnect, C16 output, low-storage failure and operation without the viewer. Compare camera C16 output with the previous C16 path; compare any later compressed model against the accepted desktop GAN separately.
