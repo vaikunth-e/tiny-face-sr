@@ -30,7 +30,11 @@ result.save("work/camera_photos/sample_4x.png")
 
 Replace `CAMERA_PORT` with the operating system's serial port name. One thread must own each camera connection. `Frame.save()` preserves the received JPEG bytes. `upscale_photo(image)` without an ROI returns bicubic 4×; with an ROI it applies native C16 tiles there. `upscale_aligned_photo(image, crop)` instead resamples one selected face square to C16's 64×64 input. Both return a Pillow image.
 
-**Full output review** accepts source crops up to 512 pixels wide. An 8× checkpoint saves native input enlarged 8× and input reduced 2× then enlarged 8×, with no final shrinking. A 3× checkpoint saves a 3× reconstruction against original crop pixels. Individual PNGs and compact comparison sheets remain under ignored `work/campaign_reviews/`. **Compare reconstruction** saves its separate, resized comparison under `work/reconstruction/`. No real high-resolution truth exists beyond a photograph's captured pixels.
+**Enlarge original crop** accepts crops up to 512 pixels wide and feeds the original crop directly to the selected 3× or 8× model. A 128-pixel crop becomes 384 or 1024 pixels wide, respectively. The model PNG retains every output pixel; the comparison sheet is a smaller preview. Ordinary enlargement uses bicubic interpolation and supplies the baseline. For this direct enlargement, the first and third panels contain the same ordinary enlargement. There is no separately captured high-resolution reference. Files stay under ignored `work/campaign_reviews/`.
+
+**Reduce and restore crop** uses the selected reduction factor to shrink the original crop, then runs the model and resamples its result to the original crop dimensions. For example, a 128-pixel crop reduced 2× becomes a 64-pixel input; an 8× model produces 512 pixels, which are then downsampled to 128 for comparison against the original crop. This test asks how well the model restores deliberately removed information. Files stay under ignored `work/reconstruction/`. The reduction control has no effect on **Enlarge original crop**.
+
+The batch campaign review command retains its existing native and reduced-input review files. Opening a model from the library does not train it or modify its checkpoint.
 
 ## Prepare original images once
 

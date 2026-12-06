@@ -217,9 +217,10 @@ def launch(
 
             def mapped(x, y):
                 """Map one source-space overlay point into canvas coordinates"""
-                return left + x * size[0] / image.width, top + y * size[
-                    1
-                ] / image.height
+                return (
+                    left + x * size[0] / image.width,
+                    top + y * size[1] / image.height,
+                )
 
             for index, face in enumerate(detections, 1):
                 x, y, w, h = face.box
@@ -508,7 +509,7 @@ def launch(
             return
         # confirm the destructive reduction explicitly, while preserving the original photo
         if not messagebox.askokcancel(
-            "Controlled reconstruction",
+            "Reduce and restore crop",
             f"Take an unrotated {reference.width}x{reference.height} crop and reduce it to "
             f"{input_side(reference.width, reduction)}x{input_side(reference.width, reduction)} "
             f"({reduction:g}x reduction). Compare bicubic and FaceSR against "
@@ -543,7 +544,7 @@ def launch(
         submit("reconstruction", process)
 
     def full_output_review():
-        """Use the selected model and crop without shrinking the saved neural output"""
+        """Enlarge the original crop without deliberately reducing its input"""
         if busy:
             return
         if source is None or crop_plan is None:
@@ -558,7 +559,7 @@ def launch(
         # capture the selection before the background operation starts
         image, crop = source, crop_plan
         status.set(
-            "Preparing full-output review; the selected checkpoint determines 3x or 8x"
+            "Enlarging the original crop on this computer without reducing it first"
         )
 
         def process():
@@ -568,9 +569,11 @@ def launch(
                 directory := Path("work/campaign_reviews") / f"review_{number:04}"
             ).exists():
                 number += 1
-            return selected_review(image, crop, weights, directory, device)
+            return selected_review(
+                image, crop, weights, directory, device, enlarge_only=True
+            )
 
-        submit("reconstruction", process)
+        submit("enlargement", process)
 
     def save_result():
         """Ask for a PNG destination and save the current result"""
@@ -677,11 +680,12 @@ def launch(
                         if detections
                         else "No face found; draw a manual box or keep bicubic"
                     )
-            elif kind == "reconstruction":
+            elif kind in ("reconstruction", "enlargement"):
                 enhanced, directory = payload
                 show("result")
                 status.set(
-                    f"Desktop reconstruction comparison saved: {directory} (individual PNGs in local_only)"
+                    f"{'Crop enlargement' if kind == 'enlargement' else 'Reduction and restoration'} "
+                    f"saved: {directory} (full-size PNGs in local_only)"
                 )
             else:
                 enhanced = payload
@@ -734,7 +738,9 @@ def launch(
     model_picker.bind("<<ComboboxSelected>>", select_model)
     comparison_bar = ttk.Frame(root, padding=8)
     comparison_bar.grid(row=5, column=0, sticky="ew")
-    ttk.Label(comparison_bar, text="Input reduction (per dimension)").pack(side="left")
+    ttk.Label(comparison_bar, text="Test reduction (width and height)").pack(
+        side="left"
+    )
     ttk.Combobox(
         comparison_bar,
         textvariable=reduction_value,
@@ -743,10 +749,10 @@ def launch(
         width=6,
     ).pack(side="left", padx=6)
     ttk.Button(
-        comparison_bar, text="Compare reconstruction", command=compare_reconstruction
+        comparison_bar, text="Reduce and restore crop", command=compare_reconstruction
     ).pack(side="left")
     ttk.Button(
-        comparison_bar, text="Full output review", command=full_output_review
+        comparison_bar, text="Enlarge original crop", command=full_output_review
     ).pack(side="left", padx=6)
     canvas.bind("<ButtonPress-1>", start_selection)
     canvas.bind("<B1-Motion>", resize_selection)

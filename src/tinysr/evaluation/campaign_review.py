@@ -12,9 +12,20 @@ from tinysr.models.face_inference import load_predictor, reconstruct
 from tinysr.evaluation.photo_review import load_photo, reference_crop, scores
 
 
-def crop_outputs(reference, predict):
+def crop_outputs(reference, predict, *, enlarge_only=False):
     """Preserve raw enlarged output for native and 2x-reduced 8x experiments"""
     scale = getattr(predict, "scale", 8)
+    if enlarge_only:
+        # feed the original crop directly to the network without reducing it first
+        model = reconstruct(reference, predict)
+        return {
+            f"native_{scale}x": (
+                reference,
+                reference.resize(model.size, Image.Resampling.BICUBIC),
+                model,
+                None,
+            )
+        }
     if scale == 3:
         # trim only the right/bottom edge so three-times output matches real pixels exactly
         side = reference.width // 3 * 3
@@ -88,11 +99,13 @@ def local_review(photos, checkpoint, output, device="auto", roi=None):
     return export_review(output, rows, identity["scale"])
 
 
-def render_case(reference, predict, folder, sample):
+def render_case(reference, predict, folder, sample, *, enlarge_only=False):
     """Save full-resolution outputs once for both GUI and batch review"""
     rows = []
     reference.save(folder / "original_crop.png")
-    for task, (low, baseline, model, truth) in crop_outputs(reference, predict).items():
+    for task, (low, baseline, model, truth) in crop_outputs(
+        reference, predict, enlarge_only=enlarge_only
+    ).items():
         low.save(folder / f"{task}_input.png")
         baseline.save(folder / f"{task}_bicubic.png")
         model.save(folder / f"{task}_model.png")
@@ -102,20 +115,26 @@ def render_case(reference, predict, folder, sample):
         else:
             original_enlarged.save(folder / f"{task}_original_enlarged.png")
         images = [baseline, model, truth if truth else original_enlarged]
+        sizes = f"{low.width}x{low.height} -> {model.width}x{model.height}"
         labels = [
-            "Bicubic from model input",
-            "Model: full output",
-            "HR reference" if truth else "Original capture enlarged (not HR truth)",
+            f"Ordinary enlargement (bicubic)\n{sizes}",
+            f"Selected model\n{sizes}",
+            (
+                "Original crop: reference"
+                if truth
+                else "Original crop: ordinary enlargement"
+            )
+            + f"\n{reference.width}x{reference.height} -> {model.width}x{model.height}",
         ]
         # a small overview is additional to the separately saved full-resolution outputs
         panel = max(384, min(512, model.width))
-        sheet = Image.new("RGB", (panel * 3, panel + 40), "white")
+        sheet = Image.new("RGB", (panel * 3, panel + 56), "white")
         draw = ImageDraw.Draw(sheet)
         for column, (image, label) in enumerate(zip(images, labels)):
             draw.text((column * panel + 2, 2), label, fill="black")
             sheet.paste(
                 image.resize((panel, panel), Image.Resampling.LANCZOS),
-                (column * panel, 40),
+                (column * panel, 56),
             )
         sheet.save(folder / f"{task}_overview.png")
         row = {
@@ -134,7 +153,9 @@ def render_case(reference, predict, folder, sample):
     return rows
 
 
-def selected_review(source, crop, checkpoint, output, device="auto"):
+def selected_review(
+    source, crop, checkpoint, output, device="auto", *, enlarge_only=False
+):
     """Review the current viewer selection using exactly the same rendering API"""
     output = Path(output)
     output.mkdir(parents=True, exist_ok=False)
@@ -147,9 +168,15 @@ def selected_review(source, crop, checkpoint, output, device="auto"):
     (folder / "provenance.json").write_text(
         json.dumps({"identity": identity, "box": box}), encoding="utf-8"
     )
-    rows = render_case(reference, predict, folder, "sample_001")
+    rows = render_case(
+        reference, predict, folder, "sample_001", enlarge_only=enlarge_only
+    )
     export_review(output, rows, identity["scale"])
-    task = "recover_3x" if identity["scale"] == 3 else "reduced_2_then_8x"
+    task = (
+        f"native_{identity['scale']}x"
+        if enlarge_only
+        else "recover_3x" if identity["scale"] == 3 else "reduced_2_then_8x"
+    )
     with Image.open(folder / f"{task}_overview.png") as image:
         return image.convert("RGB"), output
 
@@ -160,9 +187,9 @@ def export_review(output, rows, scale):
         "schema": "tinysr.campaign_review.v1",
         "scale": scale,
         "samples": rows,
-        "status": "complete"
-        if all(r["status"] == "complete" for r in rows)
-        else "partial",
+        "status": (
+            "complete" if all(r["status"] == "complete" for r in rows) else "partial"
+        ),
     }
     with zipfile.ZipFile(
         Path(output) / "metrics_only.zip", "w", zipfile.ZIP_DEFLATED
