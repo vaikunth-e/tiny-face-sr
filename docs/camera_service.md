@@ -1,6 +1,6 @@
 # Camera-owned application
 
-This is the first resident-camera implementation. Its storage rules and USB protocol have automated desktop tests. Booting, C16 execution and preview speed still need an RT1062 test. Keep the desktop viewer as the default until those tests pass.
+Camera mode is the default for `camera view`. Its storage rules and USB protocol have automated desktop tests; physical preview speed, capture, reconnect and C16 execution still require verification on the RT1062.
 
 ## Prepare the files
 
@@ -34,7 +34,7 @@ With the camera powered off, use a card reader to copy `TinyFaceSR` and `main.py
 Do not edit the mounted camera drive while its application writes photos. The viewer reads camera files over USB serial commands instead. Close OpenMV IDE before connecting the viewer.
 
 ```powershell
-.venv/Scripts/python.exe -m tinysr camera view --backend camera
+.venv/Scripts/python.exe -m tinysr camera view
 ```
 
 Click **Connect / disconnect**. The viewer scans serial ports, selects the only recognized OpenMV when possible, or lets a port be chosen from the list. It sends `hello` and waits for the installed service. It does not stop the camera program or inject code. Closing the viewer closes its connection; the resident app remains on the camera.
@@ -85,4 +85,4 @@ Each request is one JSON line with a sequence ID. Each reply has a `TSR1` JSON h
 
 The RT1062 transport uses `sys.stdin.buffer` and `sys.stdout.buffer`, with `select.poll()` to check readiness. Its firmware does not provide the STM32-specific `pyb.USB_VCP` class. Reads consume only ready bytes because a larger console read can wait for the entire requested count. Binary output avoids newline conversion inside JPEG data. `micropython.kbd_intr(-1)` disables the console's Ctrl-C interrupt while the service owns the stream.
 
-Before making camera mode the default, verify cold boot, preview FPS, capture/open/reconnect, C16 output, low-storage failure and operation without the viewer. Compare camera C16 output with the previous C16 path; compare any later compressed model against the accepted desktop GAN separately.
+Hardware checks include cold boot, preview FPS, capture/open/reconnect, C16 output, low-storage failure and operation without the viewer. Compare camera C16 output with the previous C16 path; compare any later compressed model against the accepted desktop GAN separately.

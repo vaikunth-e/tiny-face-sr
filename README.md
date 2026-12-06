@@ -15,11 +15,21 @@ Install PyTorch in that environment using the appropriate command from [the PyTo
 
 ## Open the camera viewer
 
-Close OpenMV IDE so the viewer can own the USB connection, then run:
+Install the [camera-owned application](docs/camera_service.md) on the board first. Close OpenMV IDE so the viewer can own the USB connection, then run:
+
+```powershell
+.venv/Scripts/python.exe -m tinysr camera view
+```
+
+Camera mode is the default. Click **Connect / disconnect** to contact the installed app. **Take photo on camera** saves a photograph on the board; **Refresh files** and **Open camera file** list and display its saved photos and results. To enlarge a saved photo, open it, draw a face rectangle, choose the installed C16 model, then click **Upscale on camera**. The board performs inference and stores the result; the computer displays it. The larger desktop `.pt` models are available in desktop mode only.
+
+## Use desktop processing
+
+For local photo storage, automatic face detection and desktop models, run:
 
 ```powershell
 .venv/Scripts/python.exe -m tinysr camera fetch-detector
-.venv/Scripts/python.exe -m tinysr camera view
+.venv/Scripts/python.exe -m tinysr camera view --backend desktop
 ```
 
 Click **Connect**. With one recognized OpenMV port, the viewer selects it automatically. Otherwise choose the port from the drop-down; it also accepts a manually typed port name. Click **Take photo** to save the displayed camera JPEG under ignored `work/camera_photos/`. **Open photo** opens a JPEG or PNG; **Live** returns to video.
@@ -27,8 +37,6 @@ Click **Connect**. With one recognized OpenMV port, the viewer selects it automa
 For a face crop, click **Detect faces**, select a face if several are found, then use **Aligned C16 4×**. **Face crop** shows the actual 64×64 input sent to C16. You can draw a rectangle instead of using detection. **Original**, **Result** and **Save result** let you inspect and save the enlargement. C16 works on 320×240 photos and keeps a bicubic background outside the selected face region.
 
 Place trained desktop 3×/8× `.pt` files in `models/library/` and commit them so other checkouts receive the same models. The viewer lists those filenames in **SR model** at startup; choose one and click **Enlarge original crop**. This feeds the original crop directly to the model and saves its full enlarged output. **Reduce and restore crop** deliberately reduces the crop first, runs the model, and resamples its output back to the original crop dimensions for comparison. The reduction control applies only to this restoration test. Both actions run on the computer and preserve the original photo.
-
-The [camera-owned application](docs/camera_service.md) adds an explicit `--backend camera` mode. It reads and processes files on the camera rather than running SR on the computer. This first version needs hardware verification before it becomes the default.
 
 ## Development and technical reference
 

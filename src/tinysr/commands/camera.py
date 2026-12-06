@@ -11,8 +11,8 @@ def register(sub):
     viewer.add_argument(
         "--backend",
         choices=["desktop", "camera"],
-        default="desktop",
-        help="desktop processing (default) or the installed camera-owned app",
+        default="camera",
+        help="installed camera app (default) or desktop processing",
     )
     app = cs.add_parser(
         "prepare-app", help="write the resident camera app to a new local folder"
