@@ -60,72 +60,369 @@ class CameraWorker:
             self.results.put(("connection", None, str(error)))
 
 
-def launch(port=None, *, benchmark=None):
-    """Show camera files and send capture or C16 commands without desktop inference"""
-    import tkinter as tk
-    from tkinter import messagebox, ttk
-    from PIL import ImageTk
+class CameraViewer:
+    """Keep the familiar photo-viewer layout while commands execute on the board"""
 
-    from .viewer import discover_ports, FrameRate, PreviewBenchmark, save_benchmark
+    def __init__(self, root, port=None, benchmark=None):
+        import tkinter as tk
+        from tkinter import ttk
+        from .viewer import FrameRate, PreviewBenchmark
 
-    root = tk.Tk()
-    root.title("TinySR Camera — camera processing")
-    root.minsize(820, 600)
-    root.columnconfigure(0, weight=1)
-    root.rowconfigure(1, weight=1)
-    controls = ttk.Frame(root, padding=8)
-    controls.grid(row=0, sticky="ew")
-    port_value = tk.StringVar(value=port or "")
-    ports = ttk.Combobox(controls, textvariable=port_value, width=12)
-    ports.pack(side="left")
-    status = tk.StringVar(
-        value="Connect to the TinyFaceSR app already installed on the camera"
-    )
-    canvas = tk.Canvas(root, background="#161d28")
-    canvas.grid(row=1, sticky="nsew")
-    files_bar = ttk.Frame(root, padding=8)
-    files_bar.grid(row=2, sticky="ew")
-    photo_choice, model_choice = tk.StringVar(), tk.StringVar()
-    photos = ttk.Combobox(
-        files_bar, textvariable=photo_choice, state="readonly", width=34
-    )
-    photos.pack(side="left")
-    models = ttk.Combobox(
-        files_bar, textvariable=model_choice, state="readonly", width=24
-    )
-    models.pack(side="left", padx=6)
-    ttk.Label(
-        root,
-        text="Draw a rectangle on an opened camera photo, then click Upscale on camera",
-        padding=8,
-    ).grid(row=3, sticky="w")
-    ttk.Label(root, textvariable=status, padding=8).grid(row=4, sticky="w")
-    worker = image = rendered = layout = selection = anchor = None
-    opened_name = None
-    busy = False
-    frame_number = 0
-    rate, performance = FrameRate(), PreviewBenchmark()
+        self.root, self.benchmark = root, benchmark
+        self.worker = None
+        self.connected = self.busy = self.closing = False
+        self.image = self.rendered = self.layout = self.selection = self.anchor = None
+        self.original = self.result = None
+        self.mode = "live"
+        self.frame_number = 0
+        self.rate, self.performance = FrameRate(), PreviewBenchmark()
+        self.browser = None
+        self.trees = {}
+        self.files = {group: [] for group in ("photos", "results", "models")}
+        self.refresh_after_open = False
+        root.title("TinySR Camera")
+        root.minsize(820, 600)
+        root.columnconfigure(0, weight=1)
+        root.rowconfigure(1, weight=1)
+        bar = ttk.Frame(root, padding=8)
+        bar.grid(row=0, sticky="ew")
+        self.port = tk.StringVar(value=port or "")
+        self.status = tk.StringVar(value="Disconnected")
+        self.fps = tk.StringVar()
+        self.model = tk.StringVar()
+        ttk.Label(bar, text="Port").pack(side="left")
+        self.ports = ttk.Combobox(bar, textvariable=self.port, width=10)
+        self.ports.pack(side="left", padx=6)
+        self.connect_button = ttk.Button(bar, text="Connect", command=self.connect)
+        self.connect_button.pack(side="left")
+        self.scan_button = ttk.Button(bar, text="Rescan", command=self.scan)
+        self.scan_button.pack(side="left", padx=6)
+        self.live_button = ttk.Button(bar, text="Live", command=self.live)
+        self.live_button.pack(side="left")
+        self.take_button = ttk.Button(
+            bar, text="Take photo", command=lambda: self.command("capture")
+        )
+        self.take_button.pack(side="left", padx=6)
+        self.open_button = ttk.Button(bar, text="Open photo", command=self.browse)
+        self.open_button.pack(side="left")
+        ttk.Label(bar, textvariable=self.fps).pack(side="right")
+        self.ports.bind("<Return>", lambda _: self.connect())
+        self.canvas = tk.Canvas(root, background="#161d28", highlightthickness=0)
+        self.canvas.grid(row=1, sticky="nsew", padx=8)
+        footer = ttk.Frame(root, padding=8)
+        footer.grid(row=2, sticky="ew")
+        self.original_button = ttk.Button(
+            footer, text="Original", command=lambda: self.show("photo")
+        )
+        self.original_button.pack(side="left")
+        self.result_button = ttk.Button(
+            footer, text="Result", command=lambda: self.show("result")
+        )
+        self.result_button.pack(side="left", padx=6)
+        self.select_button = ttk.Button(
+            footer, text="Select face", command=self.select_face
+        )
+        self.select_button.pack(side="left")
+        ttk.Label(footer, text="Model").pack(side="left", padx=(16, 6))
+        self.models = ttk.Combobox(
+            footer, textvariable=self.model, state="readonly", width=24
+        )
+        self.models.pack(side="left")
+        self.models.bind("<<ComboboxSelected>>", lambda _: self.update_controls())
+        self.upscale_button = ttk.Button(
+            footer, text="Upscale face", command=self.upscale
+        )
+        self.upscale_button.pack(side="left", padx=6)
+        ttk.Label(root, textvariable=self.status, padding=(8, 0, 8, 8)).grid(
+            row=3, sticky="w"
+        )
+        self.canvas.bind("<ButtonPress-1>", self.begin)
+        self.canvas.bind("<B1-Motion>", self.drag)
+        self.canvas.bind("<ButtonRelease-1>", self.finish)
+        self.canvas.bind(
+            "<Configure>", lambda _: self.draw(self.image) if self.image else None
+        )
+        root.protocol("WM_DELETE_WINDOW", self.close)
+        self.scan()
+        self.update_controls()
+        root.after(10, self.poll)
+        # connect automatically only when a port was specified or one camera is recognized
+        if self.port.get() and (port or self.port.get() in self.candidates):
+            root.after_idle(self.connect)
 
-    def draw(current):
-        # retain source coordinates even when the window scales the viewing copy
-        nonlocal rendered, layout
+    def update_controls(self):
+        """Enable only actions that can operate on the current connection and image"""
+        idle = self.connected and not self.busy and not self.closing
+        for button in (self.live_button, self.take_button, self.open_button):
+            button.configure(state="normal" if idle else "disabled")
+        for button, available in (
+            (self.original_button, self.original),
+            (self.result_button, self.result),
+        ):
+            button.configure(
+                state=(
+                    "normal"
+                    if available and not self.busy and not self.closing
+                    else "disabled"
+                )
+            )
+        photo = idle and self.mode == "photo" and self.original is not None
+        self.select_button.configure(state="normal" if photo else "disabled")
+        selected = self.selection and min(self.selection[2:]) > 0
+        self.upscale_button.configure(
+            state="normal" if photo and selected and self.model.get() else "disabled"
+        )
+        self.models.configure(
+            state="readonly" if idle and self.files["models"] else "disabled"
+        )
+        self.ports.configure(state="disabled" if self.worker else "normal")
+        self.scan_button.configure(state="disabled" if self.worker else "normal")
+        if self.browser and self.browser.winfo_exists():
+            chosen = self.browser_selection()
+            self.browser_open.configure(
+                state="normal" if idle and chosen else "disabled"
+            )
+            self.browser_refresh.configure(state="normal" if idle else "disabled")
+
+    def scan(self):
+        from .viewer import discover_ports
+
+        self.candidates = set()
+        try:
+            found, self.candidates = discover_ports()
+            self.ports.configure(values=found)
+            if self.port.get() not in found and len(self.candidates) == 1:
+                self.port.set(next(iter(self.candidates)))
+        except Exception as error:
+            self.status.set(str(error))
+
+    def connect(self):
+        if self.closing:
+            return
+        if self.worker:
+            self.worker.stop.set()
+            self.connected = False
+            self.connect_button.configure(state="disabled", text="Disconnecting…")
+            self.status.set("Disconnecting")
+            self.update_controls()
+            return
+        self.scan()
+        if not self.port.get():
+            self.status.set("No camera selected")
+            return
+        # discard images and counters from the previous camera connection
+        self.original = self.result = None
+        self.files = {group: [] for group in ("photos", "results", "models")}
+        self.live()
+        self.connected, self.busy = False, True
+        self.worker = CameraWorker(self.port.get())
+        self.connect_button.configure(text="Connecting…")
+        self.status.set("Connecting")
+        self.update_controls()
+
+    def command(self, kind, **arguments):
+        if not self.connected or not self.worker or self.busy or self.closing:
+            return False
+        self.busy = True
+        self.worker.commands.put((kind, arguments))
+        self.status.set(
+            {
+                "capture": "Saving photo…",
+                "upscale": "Upscaling…",
+                "open": "Opening photo…",
+                "refresh": "Reading camera files…",
+            }[kind]
+        )
+        self.update_controls()
+        return True
+
+    def live(self):
+        from .viewer import FrameRate, PreviewBenchmark
+
+        self.mode = "live"
+        self.image = self.selection = self.anchor = None
+        self.frame_number = 0
+        self.rate, self.performance = FrameRate(), PreviewBenchmark()
+        if self.worker:
+            self.worker.live.set()
+        self.canvas.configure(cursor="")
+        self.update_controls()
+
+    def show(self, mode):
+        entry = self.original if mode == "photo" else self.result
+        if not entry:
+            return
+        self.mode, self.image = mode, entry[1]
+        if self.worker:
+            self.worker.live.clear()
+        self.fps.set("")
+        self.canvas.configure(cursor="crosshair" if mode == "photo" else "")
+        self.draw(self.image)
+        self.status.set(f"{entry[0]} · {self.image.width}×{self.image.height}")
+        self.update_controls()
+
+    def browse(self):
+        import tkinter as tk
+        from tkinter import ttk
+
+        if self.browser and self.browser.winfo_exists():
+            self.browser.lift()
+            return
+        self.browser = tk.Toplevel(self.root)
+        self.browser.title("Camera photos")
+        self.browser.geometry("520x380")
+        self.browser.transient(self.root)
+        self.browser.columnconfigure(0, weight=1)
+        self.browser.rowconfigure(0, weight=1)
+        self.tabs = ttk.Notebook(self.browser)
+        self.tabs.grid(row=0, column=0, sticky="nsew", padx=8, pady=8)
+        self.trees = {}
+        for group, title in (("photos", "Photos"), ("results", "Results")):
+            panel = ttk.Frame(self.tabs)
+            panel.columnconfigure(0, weight=1)
+            panel.rowconfigure(0, weight=1)
+            tree = ttk.Treeview(panel, show="tree", selectmode="browse")
+            tree.column("#0", width=420)
+            tree.grid(row=0, column=0, sticky="nsew")
+            scrollbar = ttk.Scrollbar(panel, orient="vertical", command=tree.yview)
+            scrollbar.grid(row=0, column=1, sticky="ns")
+            tree.configure(yscrollcommand=scrollbar.set)
+            tree.bind("<<TreeviewSelect>>", lambda _: self.update_controls())
+            tree.bind("<Double-1>", lambda _: self.open_selected())
+            tree.bind("<Return>", lambda _: self.open_selected())
+            self.tabs.add(panel, text=title)
+            self.trees[group] = tree
+        self.tabs.bind("<<NotebookTabChanged>>", lambda _: self.update_controls())
+        bar = ttk.Frame(self.browser, padding=(8, 0, 8, 8))
+        bar.grid(row=1, column=0, sticky="ew")
+        self.browser_refresh = ttk.Button(
+            bar, text="Refresh", command=lambda: self.command("refresh")
+        )
+        self.browser_refresh.pack(side="left")
+        self.browser_open = ttk.Button(bar, text="Open", command=self.open_selected)
+        self.browser_open.pack(side="right")
+        self.populate_browser()
+        self.command("refresh")
+        self.update_controls()
+
+    def populate_browser(self):
+        if not self.browser or not self.browser.winfo_exists():
+            return
+        for group, tree in self.trees.items():
+            selected = tree.selection()
+            children = tree.get_children()
+            if children:
+                tree.delete(*children)
+            for name in self.files[group]:
+                tree.insert("", "end", iid=name, text=name)
+            if selected and selected[0] in self.files[group]:
+                tree.selection_set(selected[0])
+            self.tabs.tab(
+                tree.master, text=f"{group.title()} ({len(self.files[group])})"
+            )
+        self.update_controls()
+
+    def browser_selection(self):
+        group = ("photos", "results")[self.tabs.index(self.tabs.select())]
+        names = self.trees[group].selection()
+        return (group, names[0]) if names else None
+
+    def open_selected(self):
+        selected = self.browser_selection()
+        if selected and self.open_photo(*selected):
+            self.browser.destroy()
+            self.browser = None
+
+    def open_photo(self, group, name):
+        if self.command("open", group=group, name=name):
+            self.worker.live.clear()
+            return True
+        return False
+
+    def select_face(self):
+        self.selection = self.anchor = None
+        self.canvas.configure(cursor="crosshair")
+        self.draw(self.image)
+        self.canvas.focus_set()
+        self.update_controls()
+
+    def upscale(self):
+        if (
+            self.original
+            and self.mode == "photo"
+            and self.selection
+            and min(self.selection[2:]) > 0
+        ):
+            self.command(
+                "upscale",
+                photo=self.original[0].split("/", 1)[1],
+                model=self.model.get(),
+                roi=list(self.selection),
+            )
+
+    def point(self, event):
+        left, top, width, height = self.layout
+        return (
+            max(
+                0,
+                min(
+                    self.image.width, round((event.x - left) * self.image.width / width)
+                ),
+            ),
+            max(
+                0,
+                min(
+                    self.image.height,
+                    round((event.y - top) * self.image.height / height),
+                ),
+            ),
+        )
+
+    def begin(self, event):
+        if self.mode == "photo" and self.image and self.layout and not self.busy:
+            self.anchor, self.selection = self.point(event), None
+
+    def drag(self, event):
+        if self.anchor is not None and not self.busy:
+            x, y = self.point(event)
+            self.selection = (
+                min(x, self.anchor[0]),
+                min(y, self.anchor[1]),
+                abs(x - self.anchor[0]),
+                abs(y - self.anchor[1]),
+            )
+            self.draw(self.image)
+
+    def finish(self, event):
+        self.drag(event)
+        self.anchor = None
+        self.update_controls()
+        if self.selection:
+            self.status.set(f"Selected face · {self.selection[2]}×{self.selection[3]}")
+
+    def draw(self, current):
+        from PIL import ImageTk
+
+        if current is None:
+            return
+        # retain source coordinates while fitting the displayed image to the window
         factor = min(
-            max(1, canvas.winfo_width()) / current.width,
-            max(1, canvas.winfo_height()) / current.height,
+            max(1, self.canvas.winfo_width()) / current.width,
+            max(1, self.canvas.winfo_height()) / current.height,
         )
         width, height = max(1, round(current.width * factor)), max(
             1, round(current.height * factor)
         )
-        left, top = (canvas.winfo_width() - width) // 2, (
-            canvas.winfo_height() - height
+        left, top = (self.canvas.winfo_width() - width) // 2, (
+            self.canvas.winfo_height() - height
         ) // 2
-        layout = left, top, width, height
-        rendered = ImageTk.PhotoImage(current.resize((width, height)))
-        canvas.delete("all")
-        canvas.create_image(left, top, anchor="nw", image=rendered)
-        if selection:
-            x, y, w, h = selection
-            canvas.create_rectangle(
+        self.layout = left, top, width, height
+        self.rendered = ImageTk.PhotoImage(current.resize((width, height)))
+        self.canvas.delete("all")
+        self.canvas.create_image(left, top, anchor="nw", image=self.rendered)
+        if self.mode == "photo" and self.selection:
+            x, y, w, h = self.selection
+            self.canvas.create_rectangle(
                 left + x * factor,
                 top + y * factor,
                 left + (x + w) * factor,
@@ -134,200 +431,108 @@ def launch(port=None, *, benchmark=None):
                 width=2,
             )
 
-    def scan():
-        try:
-            found, candidates = discover_ports()
-            ports.configure(values=found)
-            if port_value.get() not in found and len(candidates) == 1:
-                port_value.set(next(iter(candidates)))
-        except Exception as error:
-            status.set(str(error))
+    def handle(self, kind, value, error):
+        """Apply a worker reply on the Tk thread and show saved images automatically"""
+        self.busy = False
+        if error:
+            from tkinter import messagebox
 
-    def connect():
-        nonlocal worker, busy
-        if worker:
-            worker.stop.set()
-            status.set("Disconnecting viewer; the camera app keeps running")
-            return
-        scan()
-        if not port_value.get():
-            status.set("Select a camera port and click Connect")
-            return
-        busy = True
-        worker = CameraWorker(port_value.get())
-        status.set("Waiting for the installed camera app; no script is sent")
-
-    def command(kind, **arguments):
-        nonlocal busy
-        if not worker or not worker.thread.is_alive() or busy:
-            return
-        busy = True
-        worker.commands.put((kind, arguments))
-        status.set(
-            "Camera processing saved photo; preview pauses"
-            if kind == "upscale"
-            else "Waiting for camera " + kind
-        )
-
-    def live():
-        nonlocal image, selection, anchor, rate, performance, opened_name
-        image = selection = anchor = opened_name = None
-        rate, performance = FrameRate(), PreviewBenchmark()
-        if worker:
-            worker.live.set()
-
-    def open_photo():
-        nonlocal selection, anchor
-        chosen = photo_choice.get()
-        if worker and chosen and "/" in chosen and not busy:
-            group, name = chosen.split("/", 1)
-            selection = anchor = None
-            worker.live.clear()
-            command("open", group=group, name=name)
-
-    def upscale():
-        chosen = photo_choice.get()
-        if (
-            chosen != opened_name
-            or not chosen.startswith("photos/")
-            or selection is None
-            or image is None
-        ):
-            status.set("Open a camera photo and draw a face rectangle first")
-            return
-        if not model_choice.get():
-            status.set("Select the installed C16 camera model")
-            return
-        command(
-            "upscale",
-            photo=chosen.split("/", 1)[1],
-            model=model_choice.get(),
-            roi=list(selection),
-        )
-
-    def point(event):
-        left, top, width, height = layout
-        return (
-            max(0, min(image.width, round((event.x - left) * image.width / width))),
-            max(0, min(image.height, round((event.y - top) * image.height / height))),
-        )
-
-    def begin(event):
-        nonlocal anchor, selection
-        if (
-            image is not None
-            and layout
-            and not busy
-            and photo_choice.get().startswith("photos/")
-        ):
-            anchor, selection = point(event), None
-
-    def drag(event):
-        nonlocal selection
-        if anchor is not None and not busy:
-            x, y = point(event)
-            selection = (
-                min(x, anchor[0]),
-                min(y, anchor[1]),
-                abs(x - anchor[0]),
-                abs(y - anchor[1]),
+            self.status.set(error)
+            self.refresh_after_open = False
+            messagebox.showerror("Camera command failed", error, parent=self.root)
+        elif kind == "connected":
+            self.connected = True
+            self.connect_button.configure(text="Disconnect")
+            self.command("refresh")
+        elif kind == "refresh":
+            self.files = value
+            self.models.configure(values=value["models"])
+            if self.model.get() not in value["models"]:
+                self.model.set(value["models"][0] if value["models"] else "")
+            self.populate_browser()
+            self.status.set(
+                f"{len(value['photos'])} photos · {len(value['results'])} results"
             )
-            draw(image)
-
-    def finish(event):
-        nonlocal anchor
-        drag(event)
-        anchor = None
-
-    def poll():
-        nonlocal worker, busy, image, selection, frame_number, benchmark, opened_name
-        if worker:
-            try:
-                kind, value, error = worker.results.get_nowait()
-            except Empty:
-                pass
+        elif kind == "open":
+            name, image = value
+            self.selection = self.anchor = None
+            if name.startswith("photos/"):
+                self.original, self.result = (name, image), None
+                self.show("photo")
             else:
-                busy = False
-                if error:
-                    status.set(error)
-                    messagebox.showerror("Camera command failed", error, parent=root)
-                elif kind == "connected":
-                    status.set("Camera app found at " + value["root"])
-                    command("refresh")
-                elif kind == "refresh":
-                    names = [
-                        group + "/" + name
-                        for group in ("photos", "results")
-                        for name in value[group]
-                    ]
-                    photos.configure(values=names)
-                    models.configure(values=value["models"])
-                    if model_choice.get() not in value["models"]:
-                        model_choice.set(value["models"][0] if value["models"] else "")
-                    status.set(
-                        "Camera files refreshed; %d photos and results" % len(names)
-                    )
-                elif kind == "open":
-                    opened_name, image = value
-                    selection = None
-                    draw(image)
-                    status.set(f"Camera file: {image.width}x{image.height} pixels")
-                elif kind in ("capture", "upscale"):
-                    photo_choice.set(value["group"] + "/" + value["name"])
-                    status.set("Saved on camera: " + photo_choice.get())
-                    command("refresh")
-            if image is None and worker.latest and not busy:
-                number, current = worker.latest
-                if number != frame_number:
-                    frame_number = number
-                    draw(current)
+                # an independently opened result must not inherit an unrelated original
+                if not self.refresh_after_open:
+                    self.original = None
+                self.result = (name, image)
+                self.show("result")
+            if self.refresh_after_open:
+                self.refresh_after_open = False
+                self.command("refresh")
+        elif kind in ("capture", "upscale"):
+            self.refresh_after_open = True
+            self.open_photo(value["group"], value["name"])
+        self.update_controls()
+
+    def poll(self):
+        if self.worker:
+            # process queued state changes before presenting the latest preview
+            while True:
+                try:
+                    reply = self.worker.results.get_nowait()
+                except Empty:
+                    break
+                if not self.closing:
+                    self.handle(*reply)
+            if (
+                self.mode == "live"
+                and self.worker.latest
+                and not self.busy
+                and not self.closing
+            ):
+                number, current = self.worker.latest
+                if number != self.frame_number:
+                    self.frame_number = number
+                    self.draw(current)
                     now = monotonic()
-                    status.set(
-                        f"Camera-owned QVGA preview: {rate.record(now):.1f} displayed FPS"
-                    )
-                    if benchmark is not None:
-                        report = performance.record(now, number)
+                    self.fps.set(f"{self.rate.record(now):.1f} FPS")
+                    if self.benchmark is not None:
+                        report = self.performance.record(now, number)
                         if report is not None:
+                            from .viewer import save_benchmark
+
                             report["backend"] = "camera"
                             try:
-                                saved = save_benchmark(benchmark, report)
+                                saved = save_benchmark(self.benchmark, report)
                                 print(f"Benchmark saved: {saved}", flush=True)
                             except OSError as error:
-                                messagebox.showerror(
-                                    "Benchmark save failed", str(error), parent=root
-                                )
-                            benchmark = None
-            if not worker.thread.is_alive() and worker.results.empty():
-                worker = None
-                busy = False
-                status.set("Viewer disconnected; camera app was not stopped")
-        root.after(10, poll)
+                                self.status.set(f"Benchmark save failed: {error}")
+                            self.benchmark = None
+            if not self.worker.thread.is_alive() and self.worker.results.empty():
+                self.worker = None
+                self.connected = self.busy = False
+                self.connect_button.configure(text="Connect", state="normal")
+                if self.status.get() == "Disconnecting":
+                    self.status.set("Disconnected")
+                self.fps.set("")
+                self.update_controls()
+        if self.closing and self.worker is None:
+            self.root.destroy()
+            return
+        self.root.after(10, self.poll)
 
-    def close():
-        if worker:
-            worker.stop.set()
-        root.destroy()
+    def close(self):
+        # wait asynchronously for the worker to release USB before closing the window
+        self.closing = True
+        if self.worker:
+            self.worker.stop.set()
+        self.status.set("Closing")
+        self.update_controls()
 
-    for label, action in (
-        ("Connect / disconnect", connect),
-        ("Scan ports", scan),
-        ("Live", live),
-        ("Take photo on camera", lambda: command("capture")),
-    ):
-        ttk.Button(controls, text=label, command=action).pack(side="left", padx=4)
-    for label, action in (
-        ("Refresh files", lambda: command("refresh")),
-        ("Open camera file", open_photo),
-        ("Upscale on camera", upscale),
-    ):
-        ttk.Button(files_bar, text=label, command=action).pack(side="left", padx=4)
-    canvas.bind("<ButtonPress-1>", begin)
-    canvas.bind("<B1-Motion>", drag)
-    canvas.bind("<ButtonRelease-1>", finish)
-    canvas.bind("<Configure>", lambda _: draw(image) if image is not None else None)
-    root.protocol("WM_DELETE_WINDOW", close)
-    scan()
-    root.after(10, poll)
-    if port:
-        root.after_idle(connect)
+
+def launch(port=None, *, benchmark=None):
+    """Open the camera-backed version of the familiar photo viewer"""
+    import tkinter as tk
+
+    root = tk.Tk()
+    CameraViewer(root, port, benchmark)
     root.mainloop()

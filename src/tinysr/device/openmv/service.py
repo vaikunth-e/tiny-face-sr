@@ -54,7 +54,9 @@ class CameraService:
         return sorted(
             name
             for name in os.listdir(self.root + "/" + group)
-            if not name.startswith(".") and name.lower().endswith(suffixes)
+            # MicroPython accepts a single suffix, not CPython's tuple shortcut
+            if not name.startswith(".")
+            and any(name.lower().endswith(suffix) for suffix in suffixes)
         )
 
     def destination(self, group, stem, suffix):

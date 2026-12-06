@@ -192,6 +192,40 @@ def test_resident_handshake_uses_plain_usb_mode(service):
         assert camera.preview().size == (320, 240)
 
 
+def test_file_lists_and_photo_open_with_micropython_string_rules(service, monkeypatch):
+    from tinysr.device.openmv import service as device_service
+
+    class CameraName(str):
+        def lower(self):
+            return CameraName(super().lower())
+
+        def endswith(self, suffix):
+            # reproduce the camera firmware's single-string suffix requirement
+            if not isinstance(suffix, str):
+                raise TypeError("can't convert tuple object to str implicitly")
+            return super().endswith(suffix)
+
+    from pathlib import Path
+
+    photos = Path(service.root) / "photos"
+    for name in ("photo.bmp", "photo.JPG", "photo.png", ".partial.bmp"):
+        Image.new("RGB", (320, 240), "steelblue").save(photos / name)
+    (photos / "notes.txt").write_text("not a photo")
+    original_listdir = device_service.os.listdir
+    monkeypatch.setattr(
+        device_service.os,
+        "listdir",
+        lambda path: [CameraName(name) for name in original_listdir(path)],
+    )
+    client, _ = client_for(service)
+    with client:
+        assert client.files("photos") == ["photo.JPG", "photo.bmp", "photo.png"]
+        assert client.files("results") == []
+        assert client.files("models") == ["c16-4x.tflite"]
+        _, payload = client.request("read", group="photos", name="photo.bmp")
+        assert client.image(payload).size == (320, 240)
+
+
 def test_rt1062_startup_imports_and_runs_without_pyb():
     namespace, _, _, keyboard, sensor_calls, started = rt1062_boot()
     namespace["start"]()

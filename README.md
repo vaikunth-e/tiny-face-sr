@@ -21,7 +21,7 @@ Install the [camera-owned application](docs/camera_service.md) on the board firs
 .venv/Scripts/python.exe -m tinysr camera view
 ```
 
-Camera mode is the default. Click **Connect / disconnect** to contact the installed app. **Take photo on camera** saves a photograph on the board; **Refresh files** and **Open camera file** list and display its saved photos and results. To enlarge a saved photo, open it, draw a face rectangle, choose the installed C16 model, then click **Upscale on camera**. The board performs inference and stores the result; the computer displays it. The larger desktop `.pt` models are available in desktop mode only.
+Camera mode is the default and connects automatically when exactly one OpenMV camera is recognized. Otherwise select its port and click **Connect**. **Take photo** saves and opens a photograph on the board. **Open photo** browses its Photos and Results folders; double-click a filename to display it. Draw a face rectangle on an original, choose the installed model, and click **Upscale face**. The board stores the result, which appears automatically; **Original** and **Result** switch between the two views. The larger desktop `.pt` models are available in desktop mode only.
 
 ## Use desktop processing
 

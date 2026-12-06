@@ -37,7 +37,7 @@ Do not edit the mounted camera drive while its application writes photos. The vi
 .venv/Scripts/python.exe -m tinysr camera view
 ```
 
-Click **Connect / disconnect**. The viewer scans serial ports, selects the only recognized OpenMV when possible, or lets a port be chosen from the list. It sends `hello` and waits for the installed service. It does not stop the camera program or inject code. Closing the viewer closes its connection; the resident app remains on the camera.
+The viewer connects automatically when exactly one OpenMV is recognized, or when `--port` supplies a port. Otherwise choose a port and click **Connect**; **Rescan** updates the port list. The viewer sends `hello` and waits for the installed service. It does not stop the camera program or inject code. **Disconnect** closes the connection. Closing the window waits for the current request to finish and the USB connection to close; the resident app remains on the camera.
 
 The existing computer-processing viewer remains available:
 
@@ -49,9 +49,11 @@ This desktop mode retains the existing temporary preview script, local photo fil
 
 ## Use camera mode
 
-**Live** requests QVGA viewing JPEGs. **Take photo on camera** captures a new sensor frame and saves its RGB565 pixels as a BMP on the camera. The saved frame can be slightly later than the last preview frame displayed on the computer. The camera assigns a new sequence number; neither photos nor results are overwritten.
+**Live** requests QVGA viewing JPEGs. **Take photo** captures a new sensor frame, saves its RGB565 pixels as a BMP on the camera, and opens it in the viewer. The saved frame can be slightly later than the last preview frame displayed on the computer. The camera assigns a new sequence number; neither photos nor results are overwritten.
 
-**Refresh files** lists camera `photos`, `results` and `models`. Choose a `photos/...` or `results/...` entry and click **Open camera file** to receive and display it. This does not copy it into the desktop photo directory. Choose the installed C16 model, draw a face rectangle on an opened original photo, then click **Upscale on camera**. C16 applies its existing tiled 4× correction inside that rectangle and uses ordinary bicubic enlargement outside it. A rectangle requiring more than 16 tiles is rejected. Select the newly saved `results/...` entry and click **Open camera file** to view it.
+**Open photo** opens a camera file browser with Photos and Results tabs. Double-click a filename, or select it and click **Open**. **Refresh** reloads both lists and the installed model list. Files are received over USB commands; the viewer does not scan a mounted drive or copy images into the desktop photo directory. The two tabs correspond to `TinyFaceSR/photos` and `TinyFaceSR/results` on the camera.
+
+On an opened original, drag a rectangle around a face. **Select face** clears the old rectangle so another can be drawn. Choose the installed C16 model and click **Upscale face**. C16 applies its existing tiled 4× correction inside that rectangle and uses ordinary bicubic enlargement outside it. A rectangle requiring more than 16 tiles is rejected. The saved result opens automatically; **Original** and **Result** switch between the pair without another transfer. Controls are disabled when their required connection, image or selection is missing.
 
 This mode has no automatic face detector yet. It accepts only the verified bundled C16 model, even if another `.tflite` file appears in the list. Renaming an incompatible model does not make it compatible. Preview pauses during inference; live video and still-photo SR are separate operations. A slow operation may continue on the camera after the viewer disconnects. Reconnect and refresh the files before retrying a capture whose reply was lost.
 
