@@ -55,11 +55,13 @@ This desktop mode retains the existing temporary preview script, local photo fil
 
 This mode has no automatic face detector yet. It accepts only the verified bundled C16 model, even if another `.tflite` file appears in the list. Renaming an incompatible model does not make it compatible. Preview pauses during inference; live video and still-photo SR are separate operations. A slow operation may continue on the camera after the viewer disconnects. Reconnect and refresh the files before retrying a capture whose reply was lost.
 
-To measure camera-mode preview, use a new report path, remain in **Live** for 60 seconds, and inspect the saved `displayed_fps` value:
+To measure camera-mode preview, remain in **Live** for 60 seconds and inspect the saved `displayed_fps` value:
 
 ```powershell
 .venv/Scripts/python.exe -m tinysr camera view --backend camera --benchmark work/camera_service_fps.json
 ```
+
+The command can be reused. If the report already exists, a new report uses `_001`, `_002` and so on before `.json`; earlier reports remain unchanged. The camera-mode viewer prints the saved path in the console. Omit `--benchmark` for normal use without a report.
 
 The earlier desktop-preview result does not establish this mode's frame rate. The target remains more than 20 displayed FPS.
 

@@ -119,6 +119,28 @@ class PreviewBenchmark:
         }
 
 
+def save_benchmark(path, report):
+    """Save a report under the requested name or the next unused numbered name"""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    number = 0
+    while True:
+        candidate = (
+            path
+            if number == 0
+            else path.with_name(f"{path.stem}_{number:03d}{path.suffix}")
+        )
+        try:
+            # exclusive creation preserves earlier reports, including concurrent saves
+            stream = candidate.open("x", encoding="utf-8")
+        except FileExistsError:
+            number += 1
+            continue
+        with stream:
+            json.dump(report, stream, indent=2)
+        return candidate
+
+
 def launch(
     port=None,
     *,
@@ -133,8 +155,6 @@ def launch(
     from PIL import ImageTk
 
     photos = Path(photos)
-    if benchmark is not None and benchmark.exists():
-        raise FileExistsError("Choose a new benchmark report path")
     root = tk.Tk()
     root.title("TinySR Camera")
     root.minsize(820, 600)
@@ -632,11 +652,9 @@ def launch(
                     report = performance.record(now, shown_frame.number)
                     if report is not None:
                         try:
-                            benchmark.parent.mkdir(parents=True, exist_ok=True)
-                            with benchmark.open("x", encoding="utf-8") as stream:
-                                json.dump(report, stream, indent=2)
+                            saved = save_benchmark(benchmark, report)
                             status.set(
-                                f"Benchmark saved · {report['displayed_fps']:.2f} FPS"
+                                f"Benchmark saved: {saved} · {report['displayed_fps']:.2f} FPS"
                             )
                         except OSError as error:
                             status.set(f"Benchmark save failed: {error}")

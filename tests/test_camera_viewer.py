@@ -14,6 +14,33 @@ from tinysr.camera.usbdbg import CMD, OpenMV
 from tinysr.camera.viewer import PreviewBenchmark
 
 
+def test_benchmark_repeated_saves_preserve_previous_reports(tmp_path):
+    import json
+
+    path = tmp_path / "reports/fps.json"
+    saved = [viewer.save_benchmark(path, {"session": n}) for n in range(3)]
+    assert [item.name for item in saved] == ["fps.json", "fps_001.json", "fps_002.json"]
+    assert [json.loads(item.read_text()) for item in saved] == [
+        {"session": n} for n in range(3)
+    ]
+
+
+def test_benchmark_concurrent_saves_do_not_replace_each_other(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    import json
+
+    # two open viewers may complete their measurements at the same time
+    path = tmp_path / "fps.json"
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        saved = list(
+            pool.map(lambda n: viewer.save_benchmark(path, {"session": n}), range(8))
+        )
+    assert len(set(saved)) == 8
+    assert sorted(json.loads(item.read_text())["session"] for item in saved) == list(
+        range(8)
+    )
+
+
 def jpeg(size=(320, 240)):
     buffer = BytesIO()
     Image.new("RGB", size, "steelblue").save(buffer, format="JPEG")

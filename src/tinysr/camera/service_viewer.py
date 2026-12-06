@@ -62,12 +62,11 @@ class CameraWorker:
 
 def launch(port=None, *, benchmark=None):
     """Show camera files and send capture or C16 commands without desktop inference"""
-    import json
     import tkinter as tk
     from tkinter import messagebox, ttk
     from PIL import ImageTk
 
-    from .viewer import discover_ports, FrameRate, PreviewBenchmark
+    from .viewer import discover_ports, FrameRate, PreviewBenchmark, save_benchmark
 
     root = tk.Tk()
     root.title("TinySR Camera — camera processing")
@@ -106,9 +105,6 @@ def launch(port=None, *, benchmark=None):
     busy = False
     frame_number = 0
     rate, performance = FrameRate(), PreviewBenchmark()
-    if benchmark is not None and benchmark.exists():
-        root.destroy()
-        raise FileExistsError("Choose a new benchmark report path")
 
     def draw(current):
         # retain source coordinates even when the window scales the viewing copy
@@ -293,10 +289,9 @@ def launch(port=None, *, benchmark=None):
                         report = performance.record(now, number)
                         if report is not None:
                             report["backend"] = "camera"
-                            benchmark.parent.mkdir(parents=True, exist_ok=True)
                             try:
-                                with benchmark.open("x", encoding="utf-8") as stream:
-                                    json.dump(report, stream, indent=2)
+                                saved = save_benchmark(benchmark, report)
+                                print(f"Benchmark saved: {saved}", flush=True)
                             except OSError as error:
                                 messagebox.showerror(
                                     "Benchmark save failed", str(error), parent=root
