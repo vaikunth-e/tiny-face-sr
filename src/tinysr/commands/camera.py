@@ -8,6 +8,16 @@ def register(sub):
     camera = sub.add_parser("camera")
     cs = camera.add_subparsers(dest="action", required=True)
     viewer = cs.add_parser("view", help="preview, capture and upscale photos")
+    viewer.add_argument(
+        "--backend",
+        choices=["desktop", "camera"],
+        default="desktop",
+        help="desktop processing (default) or the installed camera-owned app",
+    )
+    app = cs.add_parser(
+        "prepare-app", help="write the resident camera app to a new local folder"
+    )
+    app.add_argument("--output", type=Path, required=True)
     viewer.add_argument("--port", help="camera port to open at startup")
     viewer.add_argument(
         "--face-model", type=Path, default=Path("work/face_models/yunet.onnx")
@@ -43,15 +53,24 @@ def register(sub):
 def handle(a):
     """Run the selected operation and return its process exit status"""
     if a.action == "view":
-        from tinysr.camera.viewer import launch
+        if a.backend == "camera":
+            from tinysr.camera.service_viewer import launch
 
-        launch(
-            a.port,
-            photos=a.photos,
-            device=a.device,
-            benchmark=a.benchmark,
-            face_model=a.face_model,
-        )
+            launch(a.port, benchmark=a.benchmark)
+        else:
+            from tinysr.camera.viewer import launch
+
+            launch(
+                a.port,
+                photos=a.photos,
+                device=a.device,
+                benchmark=a.benchmark,
+                face_model=a.face_model,
+            )
+    elif a.action == "prepare-app":
+        from tinysr.camera.service import prepare_app
+
+        print("Camera app files:", prepare_app(a.output))
     elif a.action == "fetch-detector":
         from tinysr.camera.faces import fetch_detector
 

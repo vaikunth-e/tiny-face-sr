@@ -28,6 +28,8 @@ For a face crop, click **Detect faces**, select a face if several are found, the
 
 Place trained desktop 3×/8× `.pt` files in `models/library/` and commit them so other checkouts receive the same models. The viewer lists those filenames in **SR model** at startup; choose one and click **Enlarge original crop**. This feeds the original crop directly to the model and saves its full enlarged output. **Reduce and restore crop** deliberately reduces the crop first, runs the model, and resamples its output back to the original crop dimensions for comparison. The reduction control applies only to this restoration test. Both actions run on the computer and preserve the original photo.
 
+The [camera-owned application](docs/camera_service.md) adds an explicit `--backend camera` mode. It reads and processes files on the camera rather than running SR on the computer. This first version needs hardware verification before it becomes the default.
+
 ## Development and technical reference
 
 ```powershell
