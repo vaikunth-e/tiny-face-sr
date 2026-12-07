@@ -24,6 +24,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "tinysr.device.openmv" = ["*.py"]
+"tinysr.native" = ["*.cpp"]
 "tinysr.models" = ["licenses/*.txt"]
 
 [tool.pytest.ini_options]

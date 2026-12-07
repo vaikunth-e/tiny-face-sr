@@ -137,13 +137,17 @@ def test_changed_or_incomplete_review_is_rejected(reviewed, change):
         camera_check.verified_review(reviewed)
 
 
-def simulate_probe(monkeypatch, script, entry, path, itemsize=1, fail=False, legacy=True):
+def simulate_probe(monkeypatch, script, entry, path, itemsize=1, fail=False, legacy=True, native=False):
     import binascii
     import os
 
     calls = []
 
-    class Model:
+    class Native:
+        def predict(self, inputs):
+            return self.predict_raw(inputs)
+
+    class Model(Native if native else object):
         def __init__(self, model_path, load_to_fb=None):
             assert model_path == path and load_to_fb is (True if legacy else None)
             self.len, self.ram = entry["bytes"], 123456
@@ -153,7 +157,7 @@ def simulate_probe(monkeypatch, script, entry, path, itemsize=1, fail=False, leg
                 setattr(self, key+"_scale", [entry[key]["scale"]])
                 setattr(self, key+"_zero_point", [entry[key]["zero_point"]])
 
-        def predict(self, inputs, callback):
+        def predict_raw(self, inputs):
             data = bytearray(int(np.prod(self.input_shape[0])))
             inputs[0](data, self.input_shape[0], "b")
             assert data[:4] == bytes((37,50,63,76))
@@ -161,7 +165,10 @@ def simulate_probe(monkeypatch, script, entry, path, itemsize=1, fail=False, leg
             if fail:
                 raise MemoryError("simulated firmware allocation failure")
             output = np.zeros(self.output_shape[0], dtype=np.int8 if itemsize == 1 else np.float32)
-            callback(self, None, [output])
+            return [output]
+
+        def predict(self, inputs, callback):
+            callback(self, None, self.predict_raw(inputs))
 
     monkeypatch.setitem(sys.modules, "ml", types.SimpleNamespace(Model=Model))
     monkeypatch.setitem(sys.modules, "ujson", json)
