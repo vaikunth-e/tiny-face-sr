@@ -31,6 +31,8 @@ DEVICE_FIELDS = {
     "heap_after_feature_unload", "heap_with_cache_and_enlargement",
     "enlargement_and_composition_ms", "tiles_completed", "event_delivery_errors",
     "led_indicator_available", "journal_error_type",
+    "model_storage",
+    "features_rom_mapped", "enlargement_rom_mapped",
 }
 
 
@@ -65,11 +67,14 @@ def save(output, report):
         archive.write(output / "report.json", "report.json")
 
 
-def proof_matches(value, manifest):
+def proof_matches(value, manifest, model_storage=None):
     """Only a live completed feature run can unlock the full-image check"""
     device = value.get("device", {})
     return (
         value.get("schema") == SCHEMA and value.get("status") == "passed"
+        and (model_storage is None or value.get("model_storage", "filesystem") == model_storage)
+        and (value.get("model_storage", "filesystem") != "rom" or device.get("model_storage") == "rom")
+        and (value.get("model_storage", "filesystem") != "rom" or device.get("features_rom_mapped") is True)
         and value.get("action") == "features" and value.get("firmware") == "5.0.1"
         and value.get("blocked_host_queries") == 0
         and value.get("outbound_packets_while_waiting") == 0
@@ -129,17 +134,23 @@ def choose_photo(camera_root=None):
 
 
 def run(review, action, output, port, *, proof=None, photo=None, roi=(96, 56, 128), camera_root=None,
-        timeout=7200, factory=JobCamera, restore=restart_resident, resident=wait_resident):
+        timeout=7200, factory=JobCamera, restore=restart_resident, resident=wait_resident,
+        model_storage=None):
     """Execute once; close without stop/reconnect if completion is unconfirmed"""
     manifest = verified_review(review)
+    from tinysr.evaluation.rom_storage import selected_storage
+
+    model_storage = selected_storage(manifest, model_storage)
     if action not in ("features", "demo"):
         raise ValueError("Choose features or demo")
-    if action == "demo" and (proof is None or not proof_matches(json.loads(Path(proof).read_text()), manifest)):
+    if action == "demo" and (proof is None or not proof_matches(
+            json.loads(Path(proof).read_text()), manifest, model_storage)):
         raise ValueError("A matching passed quiet feature report is required first")
     if photo is None:
         # filename discovery does not require the resident application to be running
         photo = choose_photo(camera_root)
-    settings = settings_for(review, False, photo, roi, feature_only=action == "features")
+    settings = settings_for(review, False, photo, roi, feature_only=action == "features",
+                            model_storage=model_storage)
     settings["job_channel"] = "sr" + settings["run_id"][:10]
     script = script_for(settings)
     output = Path(output)
@@ -148,6 +159,7 @@ def run(review, action, output, port, *, proof=None, photo=None, roi=(96, 56, 12
     # retain no photo names or image hashes even in the local recovery request
     write_json(output / "request_local.json", {"run_id": settings["run_id"], "journal": journal})
     report = {"schema": SCHEMA, "status": "running", "action": action,
+              "model_storage": model_storage,
               "execution": "physical_camera_event_observed_job", "firmware": None,
               "source_sha256": manifest["source_sha256"],
               "component_hashes": {key: entry["sha256"] for key, entry in manifest["components"].items()},
@@ -196,9 +208,9 @@ def run(review, action, output, port, *, proof=None, photo=None, roi=(96, 56, 12
         report["error_type"] = type(error).__name__
         if camera is not None and camera.start_attempted and not camera.completed:
             report["status"] = "observation_lost"
-            print("No stop or restart commands will be sent. Wait for its user LED: green means "
-                  "completed, red means a reported failure, blue means no completion is established. "
-                  "Collect the stage record after a cold reset.", flush=True)
+            print("No stop or restart commands will be sent. LED color is not reliable unless "
+                  "the job confirmed indicator support. The camera may still be calculating. "
+                  "Allow it to finish before a cold reset, then collect the stage record.", flush=True)
         elif report["status"] == "running":
             report["status"] = "setup_failed"
         elif report.get("device", {}).get("status") == "complete":
@@ -295,6 +307,7 @@ def main():
     parser.add_argument("--photo")
     parser.add_argument("--roi", nargs=3, type=int, default=(96, 56, 128))
     parser.add_argument("--proof", type=Path)
+    parser.add_argument("--model-storage", choices=("filesystem", "rom"))
     parser.add_argument("--timeout", type=float, default=7200)
     parser.add_argument("--camera-root", type=Path)
     parser.add_argument("--after-cold-reset", action="store_true")
@@ -317,13 +330,17 @@ def main():
     proof = args.proof
     if args.action == "demo" and proof is None:
         manifest = verified_review(args.review)
+        from tinysr.evaluation.rom_storage import selected_storage
+
+        storage = selected_storage(manifest, args.model_storage)
         for path in sorted(ROOT.glob("run_*/report.json"), reverse=True):
-            if proof_matches(json.loads(path.read_text()), manifest):
+            if proof_matches(json.loads(path.read_text()), manifest, storage):
                 proof = path
                 break
     print("Close the viewer and IDE. Do not browse or write the camera drive during this check.")
     run(args.review, args.action, args.output or next_output(), port, proof=proof,
-        photo=args.photo, roi=args.roi, timeout=args.timeout, camera_root=args.camera_root)
+        photo=args.photo, roi=args.roi, timeout=args.timeout, camera_root=args.camera_root,
+        model_storage=args.model_storage)
 
 
 if __name__ == "__main__":

@@ -12,8 +12,12 @@ from tinysr.evaluation.split_camera import capture, relative_path, verified_revi
 from tinysr.models.face_split import regions
 
 
-def settings_for(review, check, photo, roi, *, load_only=False, feature_only=False):
+def settings_for(review, check, photo, roi, *, load_only=False, feature_only=False,
+                 model_storage=None):
     manifest = verified_review(review)
+    from tinysr.evaluation.rom_storage import selected_storage
+
+    model_storage = selected_storage(manifest, model_storage)
     components = {
         name: {**entry, "path": "/" + relative_path(manifest, name)}
         for name, entry in manifest["components"].items()
@@ -29,6 +33,7 @@ def settings_for(review, check, photo, roi, *, load_only=False, feature_only=Fal
         "check": check,
         "load_only": bool(load_only),
         "feature_only": bool(feature_only),
+        "model_storage": model_storage,
         "photo": "/TinyFaceSR/photos/" + photo if photo else None,
         "roi": list(roi),
         "components": components,

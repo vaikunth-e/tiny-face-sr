@@ -65,27 +65,50 @@ def test_legacy_firmware_is_refused_before_execution(reviewed, tmp_path):
     ],
 )
 def test_device_retains_integer_cache_unloads_features_and_composes_on_camera(
-    reviewed, tmp_path, monkeypatch, check, float_output, photo, mount, failure, load_only, quiet, feature_only
+    reviewed, tmp_path, monkeypatch, check, float_output, photo, mount, failure, load_only, quiet, feature_only,
+    model_storage="filesystem", rom_buffer=True
 ):
     settings = host.settings_for(reviewed, check, photo, (0, 0, 128),
-                                 load_only=load_only, feature_only=feature_only)
+                                 load_only=load_only, feature_only=feature_only,
+                                 model_storage=model_storage)
     if quiet:
         settings["job_channel"] = "srtest"
     settings["tiles"] = settings["tiles"][:1]
     script = host.script_for(settings)
     original_open = open
     manifest = verified_review(reviewed)
+    def model_path(entry):
+        if model_storage == "rom":
+            return "/rom/" + entry["path"].rsplit("/", 1)[1]
+        return mount + entry["path"]
+
     mapping = {
-        mount + e["path"]: reviewed / "components" / manifest["components"][n]["file"]
+        model_path(e): reviewed / "components" / manifest["components"][n]["file"]
         for n, e in settings["components"].items()
     }
     writes, tile_inputs, photo_paths = [], [], []
+
+    class RomFile(bytearray):
+        # emulate the ROM file buffer protocol, not the model computation or hardware allocator
+        def __enter__(self):
+            self.offset = 0
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def read(self, count):
+            value = bytes(self[self.offset:self.offset + count])
+            self.offset += len(value)
+            return value
 
     def camera_open(path, mode="r", *args, **kwargs):
         if str(path).endswith(".jsonl"):
             assert quiet and mode in ("w", "a")
             return original_open(tmp_path / "journal.jsonl", mode, *args, **kwargs)
         assert mode == "rb"
+        if model_storage == "rom" and rom_buffer:
+            return RomFile(mapping[str(path)].read_bytes())
         return original_open(mapping[str(path)], mode, *args, **kwargs)
 
     monkeypatch.setattr("builtins.open", camera_open)
@@ -99,7 +122,7 @@ def test_device_retains_integer_cache_unloads_features_and_composes_on_camera(
     class Model:
         def __init__(self, path):
             self.name = next(
-                n for n, e in settings["components"].items() if mount + e["path"] == path
+                n for n, e in settings["components"].items() if model_path(e) == path
             )
             if self.name == "enlargement":
                 assert "features" not in alive
@@ -243,6 +266,10 @@ def test_device_retains_integer_cache_unloads_features_and_composes_on_camera(
     with redirect_stdout(io.StringIO()), pytest.raises(KeyboardInterrupt):
         exec(compile(script, "<camera-demo>", "exec"), namespace)  # noqa: S102 -- execute the temporary device program in a simulated environment
     report = namespace["report"]
+    if model_storage == "rom" and not rom_buffer:
+        assert report["status"] == "failed" and report["stage"] == "load_features"
+        assert report["error_type"] == "TypeError" and not alive
+        return report
     if failure in ("invoke", "copy"):
         assert report["status"] == "failed"
         assert report["stage"] == ("input_filled" if failure == "invoke" else "copy_features")
@@ -308,6 +335,19 @@ def test_device_retains_integer_cache_unloads_features_and_composes_on_camera(
             stages = [row.get("stage") for row in rows]
             assert stages.index("input_filled") < stages.index("inference_returned")
             assert stages.index("features_copied") < stages.index("features_unloaded")
+    if model_storage == "rom":
+        return report
+
+
+@pytest.mark.parametrize("rom_buffer", (True, False))
+def test_rom_uses_mapped_files_and_refuses_a_copying_file_object(reviewed, tmp_path, monkeypatch, rom_buffer):
+    report = test_device_retains_integer_cache_unloads_features_and_composes_on_camera(
+        reviewed, tmp_path, monkeypatch, False, False, "saved.bmp", "/flash", None,
+        False, True, False, model_storage="rom", rom_buffer=rom_buffer)
+    if rom_buffer:
+        assert report["features_rom_mapped"] is True
+        assert report["enlargement_rom_mapped"] is True
+        assert report["model_storage"] == "rom"
 
 
 def test_host_saves_received_result_only_on_pc(reviewed, tmp_path, monkeypatch):

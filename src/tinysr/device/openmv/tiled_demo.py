@@ -73,6 +73,13 @@ def verify(entry):
     # release checksum buffers and file objects before the loader asks for its arena
     digest = hashlib.sha256()
     with open(entry["path"], "rb") as stream:
+        if settings.get("model_storage") == "rom":
+            # the model loader uses this same file-buffer interface to avoid a RAM copy
+            mapped = memoryview(stream)
+            if len(mapped) != entry["bytes"]:
+                raise ValueError("ROM model mapping has an unexpected size")
+            mapped = None
+            report[entry["component"] + "_rom_mapped"] = True
         while True:
             chunk = stream.read(4096)
             if not chunk:
@@ -199,9 +206,15 @@ try:
     except Exception as rom_error:
         report["rom_query_error_type"] = type(rom_error).__name__
         report["rom_query_error"] = str(rom_error)
-    # resolve photos and both model components against the same mounted app
-    for entry in settings["components"].values():
-        entry["path"] = root + "/benchmarks/" + entry["path"].rsplit("/", 1)[1]
+    # keep writable app data on its mount while loading weights from the chosen store
+    storage = settings.get("model_storage", "filesystem")
+    if storage not in ("filesystem", "rom"):
+        raise ValueError("Unknown model storage")
+    report["model_storage"] = storage
+    for name, entry in settings["components"].items():
+        entry["component"] = name
+        parent = "/rom" if storage == "rom" else root + "/benchmarks"
+        entry["path"] = parent + "/" + entry["path"].rsplit("/", 1)[1]
     if not settings["check"]:
         if settings["photo"]:
             report["stage"] = "load_photo"
