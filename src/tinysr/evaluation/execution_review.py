@@ -211,7 +211,9 @@ def clean(profiles, root):
     print("Removed only verified generated profile files:", len(targets))
 
 
-def measure(review, profiles, output, camera, repeats=1):
+def measure(review, profiles, output, camera, repeats=1, baseline=False):
+    if baseline and repeats != 1:
+        raise ValueError("The reference benchmark requires exactly one prediction")
     original = verified_review(review)
     profiles = read_profiles(profiles) if profiles else None
     if profiles and profiles["source_sha256"] != original["source_sha256"]:
@@ -229,6 +231,7 @@ def measure(review, profiles, output, camera, repeats=1):
         "pure_kernel_timing_measured": False,
         "requested_repeats_per_loaded_model": repeats,
         "repeated_prediction_stability_verified": False,
+        "measurement_scope": "single_call_reference" if baseline else "execution_suite",
         "cases": {},
     }
 
@@ -251,6 +254,8 @@ def measure(review, profiles, output, camera, repeats=1):
             ("enlargement-native", original, "enlargement", "native_base", repeats),
             ("features-native", original, "features", "native_base", 1),
         ]
+    if baseline:
+        tasks = tasks[:1]
     save()
     try:
         with (output / "console_local.txt").open("w") as console:
@@ -270,6 +275,18 @@ def measure(review, profiles, output, camera, repeats=1):
                     + ", 'legacy_load_to_fb': "
                     + repr(legacy),
                 )
+                if baseline:
+                    # use only the supported wrapper and the compact reference report
+                    script = script.replace(
+                        "'sample_output': True", "'sample_output': False"
+                    )
+                    script = script.replace(
+                        "'conversion_probe': True", "'conversion_probe': False"
+                    )
+                    script = script.replace(
+                        "'legacy_load_to_fb': ",
+                        "'compact_report': True, 'legacy_load_to_fb': ",
+                    )
                 print("Measuring:", label, flush=True)
 
                 def retain_progress(partial, label=label, mode=mode):
@@ -336,6 +353,11 @@ def main():
     p.add_argument("--root", type=Path)
     p.add_argument("--port")
     p.add_argument("--repeats", type=int, default=1)
+    p.add_argument(
+        "--suite",
+        action="store_true",
+        help="Run all experimental probes instead of the single-call reference",
+    )
     a = p.parse_args()
     if a.action == "prepare":
         if not a.output:
@@ -362,7 +384,14 @@ def main():
             if a.action in ("install", "clean"):
                 (install if a.action == "install" else clean)(a.profiles, a.root)
             else:
-                measure(a.review, a.profiles, a.output, camera, a.repeats)
+                measure(
+                    a.review,
+                    a.profiles if a.suite else None,
+                    a.output,
+                    camera,
+                    a.repeats,
+                    baseline=not a.suite,
+                )
     finally:
         print("Unplug and reconnect the camera before using its resident app")
 

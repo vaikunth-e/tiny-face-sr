@@ -217,6 +217,26 @@ def test_probe_retains_load_measurements_when_output_allocation_fails(reviewed, 
     assert report["error_type"] == "MemoryError" and report["reported_tensor_arena_bytes"] == 123456
 
 
+@pytest.mark.parametrize("itemsize", [1, 4])
+def test_compact_reference_emits_one_small_complete_report(reviewed, monkeypatch, itemsize):
+    manifest = camera_check.verified_review(reviewed)
+    path = reviewed / "components/enlargement.tflite"
+    script = camera_check.probe_script(manifest, "enlargement", "compact-test", 1)
+    script = script.replace("'legacy_load_to_fb': True",
+                            "'compact_report': True, 'legacy_load_to_fb': True")
+    script = script.replace(repr("/" + camera_check.relative_path(manifest, "enlargement")),
+                            repr(str(path)))
+    report, log, calls = simulate_probe(monkeypatch, script,
+                                      manifest["components"]["enlargement"], str(path), itemsize=itemsize)
+    assert calls == [1] and report["status"] == "complete"
+    assert report["callback_output_itemsize"] == itemsize
+    assert "stages" not in report and "output_samples_int8" not in report
+    assert "TINYSR_SPLIT_PARTIAL|" not in log
+    lines = [line for line in log.splitlines() if line.startswith("TINYSR_SPLIT_REPORT|")]
+    assert len(lines) == 1 and len(lines[0].encode()) < 1200
+    assert json.loads(lines[0].split("|", 1)[1]) == report
+
+
 def test_capture_handles_fragmented_reports_without_accepting_another_run_id():
     class Camera:
         def execute(self, script):

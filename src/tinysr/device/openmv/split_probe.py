@@ -61,6 +61,7 @@ try:
         if getattr(model, key + "_zero_point")[0] != expected["zero_point"]:
             raise ValueError("Unexpected component zero point")
     report["stages"].append(memory("after_load"))
+    report["heap_free_after_load_bytes"] = gc.mem_free()
 
     class Fill:
         def __call__(self, destination, shape, dtype):
@@ -144,7 +145,8 @@ try:
         # publish each successful call before another prediction can lose the program state
         report["successful_predictions"] = len(report["input_fill_ms"])
         report["status"], report["stage"] = "running", "after_prediction"
-        print("TINYSR_SPLIT_PARTIAL|" + ujson.dumps(report))
+        if not settings.get("compact_report"):
+            print("TINYSR_SPLIT_PARTIAL|" + ujson.dumps(report))
     report["status"], report["stage"] = "complete", "finished"
 except Exception as error:
     report["status"] = "failed"
@@ -155,4 +157,14 @@ except Exception as error:
 finally:
     model = None
     gc.collect()
+if settings.get("compact_report"):
+    # restore one small final report without sample lists or duplicate partial reports
+    report["heap_free_after_cleanup_bytes"] = gc.mem_free()
+    keys = ("run_id", "component", "status", "stage", "weights_verified", "error_type",
+            "load_ms", "model_bytes", "reported_tensor_arena_bytes",
+            "heap_free_after_load_bytes", "heap_free_after_cleanup_bytes",
+            "predict_with_input_fill_ms", "input_fill_ms", "predict_excluding_input_fill_ms",
+            "callback_output_itemsize", "callback_output_dtype", "raw_integer_callback_observed",
+            "successful_predictions", "full_pipeline_measured", "image_quality_measured")
+    report = {key: report[key] for key in keys if key in report}
 print("TINYSR_SPLIT_REPORT|" + ujson.dumps(report))

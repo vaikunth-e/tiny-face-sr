@@ -1,6 +1,7 @@
 """Check profile slicing preserves original outputs and camera probes fail safely"""
 
 import numpy as np
+import pytest
 from test_face_split import fixture_model
 from test_split_camera import reviewed as reviewed  # noqa: PLC0414 -- expose the shared pytest fixture
 from test_split_camera import simulate_probe
@@ -156,8 +157,9 @@ def test_profile_cleanup_preserves_unrelated_files_and_refuses_changed_bytes(tmp
     assert not target.exists() and (root / "main.py").read_text() == "unchanged app"
 
 
+@pytest.mark.parametrize("baseline", [False, True])
 def test_measure_runs_original_probes_and_retains_optional_limits(
-    reviewed, tmp_path, monkeypatch
+    reviewed, tmp_path, monkeypatch, baseline
 ):
     import builtins
 
@@ -197,11 +199,18 @@ def test_measure_runs_original_probes_and_retains_optional_limits(
             )
             self.parts = iter(log[i : i + 39] for i in range(0, len(log), 39))
 
-    result = measure(reviewed, None, tmp_path / "result", Camera())
-    assert result["status"] == "diagnostics_complete_with_limits"
+    result = measure(reviewed, None, tmp_path / "result", Camera(), baseline=baseline)
+    assert result["status"] == (
+        "diagnostics_complete" if baseline else "diagnostics_complete_with_limits"
+    )
     assert result["required_failures"] == []
     assert result["cases"]["enlargement-wrapped"]["status"] == "complete"
-    assert result["cases"]["features-native"]["error_type"] == "NotImplementedError"
+    if baseline:
+        assert set(result["cases"]) == {"enlargement-wrapped"}
+        assert "output_samples_int8" not in result["cases"]["enlargement-wrapped"]
+        assert result["measurement_scope"] == "single_call_reference"
+    else:
+        assert result["cases"]["features-native"]["error_type"] == "NotImplementedError"
     assert result["requested_repeats_per_loaded_model"] == 1
     assert result["cases"]["enlargement-wrapped"]["successful_predictions"] == 1
     assert result["repeated_prediction_stability_verified"] is False

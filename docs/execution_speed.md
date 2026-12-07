@@ -4,22 +4,27 @@ The accepted INT8 model and the original tiled image renderer remain the compari
 
 ## Camera measurements
 
+The default `measure` command now restores the reference benchmark: one enlargement prediction through the supported wrapper and one compact final report. The existing PowerShell runner's `-Action Measure` uses this default. It does not run the feature extractor, isolated convolution files or native-parent experiments. Those remain available through the Python CLI's explicit `--suite` option after reference reporting is reliable.
+
+The compact report retains completion status, model verification, timing, arena size, heap free after loading and cleanup, and callback dtype/item size. It omits large sample lists, memory-history lists and duplicate partial reports. Prediction and input-fill calculations are unchanged. No paced transport was introduced. Model files and firmware are unchanged.
+
+
 `python -m tinysr.evaluation.execution_review prepare --review REVIEW --output PROFILES` cuts seven small convolution probes from the reviewed enlargement file. Four contain all original output filters; three contain its first 16 filters. Every selected filter retains all 64 input channels, original weights, bias and quantization. This is output-channel scheduling research, not a grouped-convolution architecture. Each stage uses the geometry it would have inside an 8-pixel enlargement window.
 
 The probes retain their original operator versions and write deterministic synthetic-input witnesses from reference and optimized desktop kernels. A 64-element sample can distinguish some numerical paths, but cannot establish whole-output equivalence or identify the compiled ARM kernel conclusively.
 
 `install --profiles PROFILES --root CAMERA_DRIVE` stops the resident app and copies only verified new benchmark files. It requires `.openmv_disk`, space for all new files and a 256 KiB reserve. Different existing bytes cause refusal. It deletes no existing models, photographs or application files. Unplug and reconnect after installation so the device sees the filesystem changes.
 
-`measure --review REVIEW --profiles PROFILES --output OUTPUT` performs these experiments:
+`measure --suite --review REVIEW --profiles PROFILES --output OUTPUT` performs these experiments:
 
 1. One ordinary enlargement call using the installed 20-pixel component
 2. On newer firmware, the ordinary feature call with its raw callback
 3. One call to each isolated convolution probe
 4. On legacy firmware, guarded native-parent attempts after the supported profiles finish
 
-Each probe loads its own model. The first pass uses one prediction per loaded model because repeated enlargement predictions rebooted the physical camera during the third call in two attempts. The cause is unresolved. A successful single-call pass does not establish that repeated inference is stable or that the full photo pipeline works. `--repeats 3` remains available for a later stability investigation; it should not be the first timing pass.
+Each probe loads its own model. Earlier logs appeared to show a reboot during the third prediction. Later single-call logs contained the tail of a report with `status: complete`, but its opening marker was missing. Lost console output is therefore a plausible explanation, and the earlier inference-crash interpretation is unproven. A soft reboot after a temporary script ends can be normal. A successful single-call pass does not establish that repeated inference is stable or that the full photo pipeline works. `--repeats 3` remains available for a later stability investigation; it should not be the first timing pass.
 
-The probe sends a partial report after every successful prediction. The host immediately saves those timings in its results folder, then replaces the partial entry with the final report if it arrives. A soft reboot before the final report now stops measurement promptly and records failure together with any completed calls. It sends no further probes after that reboot. Earlier successful calls are retained as individual measurements; an incomplete case never becomes a successful benchmark. Reconnect the camera before another attempt.
+In the experimental suite, the probe sends a partial report after every successful prediction. The default reference instead sends one compact final report. The host immediately saves those timings in its results folder, then replaces the partial entry with the final report if it arrives. A soft reboot before the final report now stops measurement promptly and records failure together with any completed calls. It sends no further probes after that reboot. Earlier successful calls are retained as individual measurements; an incomplete case never becomes a successful benchmark. Reconnect the camera before another attempt.
 
 The legacy native-parent interface is undocumented and experimental. If the firmware does not expose it, the result records that limitation and continues other tests. An unavailable interface is not proof that native integer execution is impossible. No memory addresses or arbitrary raw-memory access are used. If the parent also converts outputs, this experiment does not remove that conversion.
 
