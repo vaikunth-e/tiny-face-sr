@@ -45,3 +45,23 @@ Dataset files are read in place. Existing output folders are preserved. Use a ne
 ## What comes next
 
 After the trained export passes this check, measure component arena allocations and the complete photo pipeline on the physical camera. The two fixed component files alone are not an installation of camera photo SR. Detection, bicubic reconstruction, image storage, firmware output conversions and interpreter lifetimes still contribute to the camera's memory and execution time.
+
+## Measure the components on the camera
+
+Close the viewer and OpenMV IDE first. The benchmark temporarily stops the resident app. Installation requires the OPENMV drive root and a passed dataset comparison with all four cases for at least two faces.
+
+```powershell
+python -m tinysr.evaluation.split_camera install --review work/split_int8_02 --root CAMERA_DRIVE_ROOT
+```
+
+The installer verifies both component files against the passed review. If space is insufficient, it backs up the identical old small-GAN benchmark under ignored `work/split_camera_backups/`, verifies that copy, and removes only that old benchmark from the camera. A different model is never removed. Boot files, resident models and photos are retained. The two new files go under `TinyFaceSR/benchmarks/`.
+
+Unplug and reconnect the camera after installation, then run:
+
+```powershell
+python -m tinysr.evaluation.split_camera measure --review work/split_int8_02 --output work/split_camera_01
+```
+
+The temporary device program verifies each file again, loads one component at a time and makes one synthetic-input prediction per component. It records file size, firmware-reported tensor arena, Python heap snapshots, callback output representation, and physical timing. If feature extraction fails, the enlargement component is still checked. Progress appears every 15 seconds while waiting for a slow prediction.
+
+The result is an image-free `metrics_only.zip`; the full console stays local. A four-byte callback output reveals floating-point output conversion even when the model itself is INT8. A one-byte output indicates the raw integer callback path. This check does not retain the full feature cache, compose a final RGB image, run face detection or measure the complete pipeline's peak RAM. Those allocations must be tested in the subsequent integration.
