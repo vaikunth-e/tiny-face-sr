@@ -8,6 +8,7 @@ import os
 import sys
 import ml
 import image
+import micropython
 
 settings = __SETTINGS__
 report = {"run_id": settings["run_id"], "status": "failed", "stage": "start",
@@ -16,6 +17,17 @@ report = {"run_id": settings["run_id"], "status": "failed", "stage": "start",
 model = None
 cache = None
 source = full = None
+
+
+class LoadCheckDone(Exception):
+    pass
+
+
+def heap_layout(label):
+    # use the same instrumentation during the load check and full viewer execution
+    print("TINYSR_HEAP_BEGIN|" + label)
+    micropython.mem_info()
+    print("TINYSR_HEAP_END|" + label)
 
 
 def memory(stage):
@@ -55,7 +67,13 @@ def load(name):
     verify(entry)
     gc.collect()
     memory("before_" + name + "_load")
-    current = ml.Model(entry["path"])
+    heap_layout("before_" + name)
+    try:
+        current = ml.Model(entry["path"])
+    except Exception:
+        heap_layout("failed_" + name)
+        raise
+    heap_layout("loaded_" + name)
     report[name + "_model_bytes"] = int(current.len)
     report[name + "_arena_bytes"] = int(current.ram)
     memory("after_" + name + "_load")
@@ -129,6 +147,15 @@ def compose(current, inputs, outputs):
 try:
     report["stage"] = "locate_app"
     root = app_root()
+    try:
+        import vfs
+        # query operations are read-only; retain the actual API error if it differs
+        count = vfs.rom_ioctl(1)
+        report["rom_count_return_type"] = type(count).__name__
+        report["rom_partition_bytes"] = [len(vfs.rom_ioctl(2, i)) for i in range(count)]
+    except Exception as rom_error:
+        report["rom_query_error_type"] = type(rom_error).__name__
+        report["rom_query_error"] = str(rom_error)
     # resolve photos and both model components against the same mounted app
     for entry in settings["components"].values():
         entry["path"] = root + "/benchmarks/" + entry["path"].rsplit("/", 1)[1]
@@ -160,6 +187,8 @@ try:
     report["stage"] = "load_features"
     print("TINYSR_SPLIT_STAGE|loading INT8 feature model")
     model = load("features")
+    if settings["load_only"]:
+        raise LoadCheckDone
     report["stage"] = "predict_features"
     print("TINYSR_SPLIT_STAGE|extracting INT8 features")
     begin = time.ticks_ms()
@@ -195,6 +224,9 @@ try:
         report["stage"] = "transfer"
         full.flush()
     report["status"] = "complete"
+except LoadCheckDone:
+    report["status"] = "complete"
+    report["stage"] = "feature_load_only"
 except Exception as error:
     report["error_type"] = type(error).__name__
     if error.args and type(error.args[0]) is int:

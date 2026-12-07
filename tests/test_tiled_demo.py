@@ -7,7 +7,6 @@ import sys
 import time
 import types
 from contextlib import redirect_stdout
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -45,25 +44,26 @@ def test_legacy_firmware_is_refused_before_execution(reviewed, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "check,float_output,photo,mount,failure",
+    "check,float_output,photo,mount,failure,load_only",
     [
-        (True, False, None, "/flash", None),
-        (False, False, None, "/flash", None),
-        (True, True, None, "/flash", None),
-        (False, False, "saved.bmp", "/flash", None),
-        (False, False, "saved.bmp", "/sdcard", None),
-        (False, False, "saved.bmp", "", None),
-        (False, False, "missing.bmp", "/flash", "photo"),
-        (False, False, "saved.bmp", "/flash", "model"),
+        (True, False, None, "/flash", None, False),
+        (False, False, None, "/flash", None, False),
+        (True, True, None, "/flash", None, False),
+        (False, False, "saved.bmp", "/flash", None, False),
+        (False, False, "saved.bmp", "/sdcard", None, False),
+        (False, False, "saved.bmp", "", None, False),
+        (False, False, "missing.bmp", "/flash", "photo", False),
+        (False, False, "saved.bmp", "/flash", "model", False),
+        (False, False, "saved.bmp", "/flash", None, True),
+        (False, False, None, "/flash", None, True),
     ],
 )
 def test_device_retains_integer_cache_unloads_features_and_composes_on_camera(
-    reviewed, monkeypatch, check, float_output, photo, mount, failure
+    reviewed, monkeypatch, check, float_output, photo, mount, failure, load_only
 ):
-    settings = host.settings_for(reviewed, check, photo, (0, 0, 128))
+    settings = host.settings_for(reviewed, check, photo, (0, 0, 128), load_only=load_only)
     settings["tiles"] = settings["tiles"][:1]
-    source = Path(host.__file__).parents[1] / "device/openmv/tiled_demo.py"
-    script = source.read_text().replace("__SETTINGS__", repr(settings))
+    script = host.script_for(settings)
     original_open = open
     manifest = verified_review(reviewed)
     mapping = {
@@ -110,6 +110,7 @@ def test_device_retains_integer_cache_unloads_features_and_composes_on_camera(
                     setattr(self, key + "_" + field, [value])
 
         def predict(self, inputs, callback):
+            assert not load_only, "Load-only mode must never invoke the network"
             data = bytearray(int(np.prod(self.input_shape[0])))
             inputs[0](data, self.input_shape[0], "b")
             if self.name == "features":
@@ -171,6 +172,7 @@ def test_device_retains_integer_cache_unloads_features_and_composes_on_camera(
             self.flushed = True
 
     monkeypatch.setitem(sys.modules, "ml", types.SimpleNamespace(Model=Model))
+    monkeypatch.setitem(sys.modules, "micropython", types.SimpleNamespace(mem_info=lambda: print("GC: max free sz: 500624")))
 
     def stat(path):
         if path != mount + "/TinyFaceSR/config.json":
@@ -218,6 +220,9 @@ def test_device_retains_integer_cache_unloads_features_and_composes_on_camera(
         assert report["stage"] == "load_photo"
         assert report["error_type"] == "OSError" and report["error_errno"] == 19
         assert not tile_inputs and not alive
+    elif load_only:
+        assert report["status"] == "complete" and report["stage"] == "feature_load_only"
+        assert not tile_inputs and not writes and namespace["cache"] is None
     elif float_output:
         assert report["status"] == "failed" and report["error_type"] == "ValueError"
         assert not tile_inputs
@@ -349,3 +354,27 @@ def test_camera_error_stage_and_errno_reach_the_dialog(reviewed, tmp_path, monke
         host.run(camera, reviewed, output)
     assert json.loads((output / "report.json").read_text()) == failure
     assert (output / "metrics_only.zip").exists()
+
+
+def test_load_check_and_full_job_use_identical_device_source(reviewed):
+    full = host.settings_for(reviewed, False, "saved.bmp", (0, 0, 128))
+    check = dict(full, load_only=True)
+    assert host.script_for(full).replace("'load_only': False", "'load_only': True") == host.script_for(check)
+
+
+def test_heap_summary_uses_rt1062_block_units_without_console_paths():
+    text = "private photo name\nTINYSR_HEAP_BEGIN|loaded_features\nGC: free: 1829888\nmax free sz: 90309\nTINYSR_HEAP_END|loaded_features\nprivate photo name"
+    sections = host.heap_sections(text)
+    assert len(sections) == 1 and "private" not in sections[0]["text"]
+    assert sections[0]["gc_block_bytes"] == 16
+    assert sections[0]["max_free_bytes"] == 1444944
+
+
+def test_load_only_host_never_requests_an_image(reviewed, tmp_path, monkeypatch):
+    monkeypatch.setattr(host, "capture", lambda *args, **kwargs: {"status": "complete", "stage": "feature_load_only"})
+    camera = types.SimpleNamespace(version=lambda: "5.0.1", stop=lambda: None,
+                                   text=lambda: "", enable_fb=lambda: None)
+    output = tmp_path / "load"
+    host.run(camera, reviewed, output, check=False, photo="saved.bmp", load_only=True)
+    assert not list(output.glob("result.*"))
+    assert json.loads((output / "report.json").read_text())["stage"] == "feature_load_only"

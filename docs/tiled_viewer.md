@@ -60,3 +60,19 @@ The temporary GAN program passes pixel coordinates as `(x, y)` pairs to
 request `rgbtuple=True` explicitly so normalization and composition receive
 three color channels. Tests require this argument format for both input pixels
 and output composition.
+
+## Shared startup check
+
+Load-only checks and full viewer jobs now use the same device program, imports,
+heap instrumentation and model-loading path. The `load_only` setting controls
+only whether execution stops after the feature model loads. A load-only success
+does not establish feature prediction, the owned copy, enlargement or transfer.
+The `load-check` action in `tinysr.evaluation.tiled_demo` uses this shared path.
+
+Both modes print bounded `micropython.mem_info()` summaries before and after
+model construction, including on failure. The host keeps these summaries in the
+image-free report. On the RT1062's 32-bit MicroPython build, the printed max-free
+counts are 16-byte GC blocks; the report includes that unit and a byte value.
+The ROM query records its actual error message if the runtime API differs, so
+an unsuccessful query is never treated as verified ROM capacity. No ROM erase
+or write operation is performed.
