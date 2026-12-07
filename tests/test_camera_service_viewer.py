@@ -113,3 +113,47 @@ def test_disconnect_and_reconnect_release_and_reopen_client(window):
     wait_for(ui, lambda: ui.connected and not ui.busy)
     assert ui.files["photos"] == ["existing.bmp"]
     assert not ui.command_errors
+
+
+def test_gan_model_uses_same_button_and_reopens_computer_result(
+    window, tmp_path, monkeypatch
+):
+    from tinysr.camera import tiled_viewer
+
+    ui = window
+    monkeypatch.setattr(tiled_viewer, "RESULTS", tmp_path / "gan-results")
+    calls = []
+
+    def camera_job(port, photo, roi, stop, progress):
+        calls.append((photo, roi))
+        progress("tile 64/64")
+        target = tiled_viewer.RESULTS / "run_0001/result.jpg"
+        target.parent.mkdir(parents=True)
+        Image.new("RGB", (1024, 1024), "steelblue").save(target)
+        return "run_0001/result.jpg", Image.new("RGB", (1024, 1024), "steelblue")
+
+    monkeypatch.setattr(service_viewer, "run_job", camera_job)
+    ui.open_photo("photos", "existing.bmp")
+    wait_for(ui, lambda: not ui.busy and ui.mode == "photo")
+    original = ui.original
+    ui.model.set(tiled_viewer.GAN_MODEL)
+    ui.selection = (100, 50, 80, 100)
+    ui.update_controls()
+    ui.upscale_button.invoke()
+    wait_for(ui, lambda: not ui.busy and ui.result is not None)
+    assert calls == [("existing.bmp", (90, 50, 100))]
+    assert ui.result[0] == "computer/run_0001/result.jpg"
+    assert ui.image.size == (1024, 1024) and ui.original is original
+    ui.original_button.invoke()
+    assert ui.image is original[1]
+    ui.result_button.invoke()
+    assert ui.image is ui.result[1]
+    ui.open_button.invoke()
+    wait_for(ui, lambda: not ui.busy)
+    ui.tabs.select(2)
+    tree = ui.trees["computer"]
+    tree.selection_set("run_0001/result.jpg")
+    ui.root.update()
+    ui.browser_open.invoke()
+    wait_for(ui, lambda: not ui.busy and ui.browser is None)
+    assert ui.image.size == (1024, 1024) and not ui.command_errors

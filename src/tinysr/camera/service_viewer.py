@@ -1,10 +1,13 @@
 """Camera mode for the existing viewer entry point; all processing stays on the board"""
 
+from contextlib import ExitStack
+from pathlib import Path
 from queue import Empty, Queue, SimpleQueue
 from threading import Event, Thread
 from time import monotonic
 
 from .service import CameraClient
+from .tiled_viewer import GAN_MODEL, computer_results, read_result, run_job, square_roi
 
 
 class CameraWorker:
@@ -23,7 +26,8 @@ class CameraWorker:
     def run(self, port):
         # serialize preview, capture and inference so replies cannot cross
         try:
-            with CameraClient(port, timeout=600) as client:
+            with ExitStack() as connections:
+                client = connections.enter_context(CameraClient(port, timeout=600))
                 self.results.put(("connected", client.status, None))
                 number = 0
                 while not self.stop.is_set():
@@ -42,6 +46,26 @@ class CameraWorker:
                                 group: client.files(group)
                                 for group in ("photos", "results", "models")
                             }
+                            value["computer"] = computer_results()
+                        elif kind == "upscale_gan":
+                            client.close()
+                            try:
+                                value = run_job(
+                                    port,
+                                    arguments["photo"],
+                                    arguments["roi"],
+                                    self.stop,
+                                    lambda text: self.results.put(
+                                        ("progress", text, None)
+                                    ),
+                                )
+                            finally:
+                                if not self.stop.is_set():
+                                    client = connections.enter_context(
+                                        CameraClient(port, timeout=600)
+                                    )
+                        elif kind == "open" and arguments["group"] == "computer":
+                            value = read_result(arguments["name"])
                         elif kind == "open":
                             _, payload = client.request("read", **arguments)
                             value = (
@@ -66,6 +90,7 @@ class CameraViewer:
     def __init__(self, root, port=None, benchmark=None):
         import tkinter as tk
         from tkinter import ttk
+
         from .viewer import FrameRate, PreviewBenchmark
 
         self.root, self.benchmark = root, benchmark
@@ -78,7 +103,9 @@ class CameraViewer:
         self.rate, self.performance = FrameRate(), PreviewBenchmark()
         self.browser = None
         self.trees = {}
-        self.files = {group: [] for group in ("photos", "results", "models")}
+        self.files = {
+            group: [] for group in ("photos", "results", "models", "computer")
+        }
         self.refresh_after_open = False
         root.title("TinySR Camera")
         root.minsize(820, 600)
@@ -212,7 +239,9 @@ class CameraViewer:
             return
         # discard images and counters from the previous camera connection
         self.original = self.result = None
-        self.files = {group: [] for group in ("photos", "results", "models")}
+        self.files = {
+            group: [] for group in ("photos", "results", "models", "computer")
+        }
         self.live()
         self.connected, self.busy = False, True
         self.worker = CameraWorker(self.port.get())
@@ -229,6 +258,7 @@ class CameraViewer:
             {
                 "capture": "Saving photo…",
                 "upscale": "Upscaling…",
+                "upscale_gan": "Starting camera GAN…",
                 "open": "Opening photo…",
                 "refresh": "Reading camera files…",
             }[kind]
@@ -277,7 +307,11 @@ class CameraViewer:
         self.tabs = ttk.Notebook(self.browser)
         self.tabs.grid(row=0, column=0, sticky="nsew", padx=8, pady=8)
         self.trees = {}
-        for group, title in (("photos", "Photos"), ("results", "Results")):
+        for group, title in (
+            ("photos", "Camera photos"),
+            ("results", "Camera results"),
+            ("computer", "Computer results"),
+        ):
             panel = ttk.Frame(self.tabs)
             panel.columnconfigure(0, weight=1)
             panel.rowconfigure(0, weight=1)
@@ -317,13 +351,18 @@ class CameraViewer:
                 tree.insert("", "end", iid=name, text=name)
             if selected and selected[0] in self.files[group]:
                 tree.selection_set(selected[0])
+            titles = {
+                "photos": "Camera photos",
+                "results": "Camera results",
+                "computer": "Computer results",
+            }
             self.tabs.tab(
-                tree.master, text=f"{group.title()} ({len(self.files[group])})"
+                tree.master, text=f"{titles[group]} ({len(self.files[group])})"
             )
         self.update_controls()
 
     def browser_selection(self):
-        group = ("photos", "results")[self.tabs.index(self.tabs.select())]
+        group = ("photos", "results", "computer")[self.tabs.index(self.tabs.select())]
         names = self.trees[group].selection()
         return (group, names[0]) if names else None
 
@@ -353,6 +392,21 @@ class CameraViewer:
             and self.selection
             and min(self.selection[2:]) > 0
         ):
+            if self.model.get() == GAN_MODEL:
+                try:
+                    x, y, side = square_roi(self.selection, self.original[1].size)
+                except ValueError as error:
+                    self.status.set(str(error))
+                    return
+                self.selection = (x, y, side, side)
+                self.draw(self.image)
+                self.worker.live.clear()
+                self.command(
+                    "upscale_gan",
+                    photo=self.original[0].split("/", 1)[1],
+                    roi=(x, y, side),
+                )
+                return
             self.command(
                 "upscale",
                 photo=self.original[0].split("/", 1)[1],
@@ -410,12 +464,14 @@ class CameraViewer:
             max(1, self.canvas.winfo_width()) / current.width,
             max(1, self.canvas.winfo_height()) / current.height,
         )
-        width, height = max(1, round(current.width * factor)), max(
-            1, round(current.height * factor)
+        width, height = (
+            max(1, round(current.width * factor)),
+            max(1, round(current.height * factor)),
         )
-        left, top = (self.canvas.winfo_width() - width) // 2, (
-            self.canvas.winfo_height() - height
-        ) // 2
+        left, top = (
+            (self.canvas.winfo_width() - width) // 2,
+            (self.canvas.winfo_height() - height) // 2,
+        )
         self.layout = left, top, width, height
         self.rendered = ImageTk.PhotoImage(current.resize((width, height)))
         self.canvas.delete("all")
@@ -433,6 +489,9 @@ class CameraViewer:
 
     def handle(self, kind, value, error):
         """Apply a worker reply on the Tk thread and show saved images automatically"""
+        if kind == "progress":
+            self.status.set(value)
+            return
         self.busy = False
         if error:
             from tkinter import messagebox
@@ -446,6 +505,7 @@ class CameraViewer:
             self.command("refresh")
         elif kind == "refresh":
             self.files = value
+            value["models"] = [*value["models"], GAN_MODEL]
             self.models.configure(values=value["models"])
             if self.model.get() not in value["models"]:
                 self.model.set(value["models"][0] if value["models"] else "")
@@ -468,6 +528,15 @@ class CameraViewer:
             if self.refresh_after_open:
                 self.refresh_after_open = False
                 self.command("refresh")
+        elif kind == "upscale_gan":
+            name, image = value
+            self.result = ("computer/" + name, image)
+            self.selection = self.anchor = None
+            self.show("result")
+            self.status.set(
+                "Saved on computer: " + str(Path("work/camera_gan_results") / name)
+            )
+            self.command("refresh")
         elif kind in ("capture", "upscale"):
             self.refresh_after_open = True
             self.open_photo(value["group"], value["name"])
