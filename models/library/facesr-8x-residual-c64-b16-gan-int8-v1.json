@@ -1,0 +1,16 @@
+{
+  "schema": "tinysr.face_lite.v1",
+  "semantics": "normalized_rgb_correction_added_to_external_bicubic",
+  "model_sha256": "406751ce558aaee48fb74e7b93fa3a476117a35c4469bf503c1c57bc4bc9687a",
+  "model_config": {
+    "architecture": "residual",
+    "channels": 64,
+    "blocks": 16,
+    "scale": 8,
+    "input_size": 128
+  },
+  "epoch": 39,
+  "step": 390000,
+  "objective": "gan",
+  "weight_selection": "ema"
+}
