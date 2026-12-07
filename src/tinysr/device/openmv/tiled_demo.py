@@ -4,6 +4,8 @@ import time
 import json
 import hashlib
 import binascii
+import os
+import sys
 import ml
 import image
 
@@ -13,6 +15,18 @@ report = {"run_id": settings["run_id"], "status": "failed", "stage": "start",
 model = None
 cache = bytearray(128 * 128 * 64)
 source = full = None
+
+
+def app_root():
+    # match the resident app's mount order rather than assuming flash is at /
+    for parent in ("/sdcard", "/sd", "/flash", ""):
+        candidate = parent + "/TinyFaceSR"
+        try:
+            os.stat(candidate + "/config.json")
+        except OSError:
+            continue
+        return candidate
+    raise OSError("TinyFaceSR/config.json was not found on a mounted camera drive")
 
 
 def load(name):
@@ -89,19 +103,29 @@ def compose(current, inputs, outputs):
 
 
 try:
+    report["stage"] = "locate_app"
+    root = app_root()
+    # resolve photos and both model components against the same mounted app
+    for entry in settings["components"].values():
+        entry["path"] = root + "/benchmarks/" + entry["path"].rsplit("/", 1)[1]
     if not settings["check"]:
-        report["stage"] = "capture"
         if settings["photo"]:
-            frame = image.Image(settings["photo"])
+            report["stage"] = "load_photo"
+            print("TINYSR_SPLIT_STAGE|opening saved camera photo")
+            photo = root + "/photos/" + settings["photo"].rsplit("/", 1)[1]
+            frame = image.Image(photo)
             if frame.format() != image.RGB565:
+                report["stage"] = "convert_photo"
                 frame = frame.to_rgb565()
         else:
+            report["stage"] = "capture"
             import sensor
             sensor.reset()
             sensor.set_pixformat(sensor.RGB565)
             sensor.set_framesize(sensor.QVGA)
             sensor.skip_frames(time=1000)
             frame = sensor.snapshot()
+        report["stage"] = "crop_photo"
         x, y, side = settings["roi"]
         if min(x, y) < 0 or side < 1 or x + side > frame.width() or y + side > frame.height():
             raise ValueError("Square crop is outside the photograph")
@@ -144,7 +168,12 @@ try:
     report["status"] = "complete"
 except Exception as error:
     report["error_type"] = type(error).__name__
-    print("TINYSR_SPLIT_STAGE|" + str(error))
+    if error.args and type(error.args[0]) is int:
+        report["error_errno"] = error.args[0]
+    print("TINYSR_SPLIT_ERROR|" + str(error))
+    if hasattr(sys, "print_exception"):
+        # keep the detailed traceback local while the exported report stays image-free
+        sys.print_exception(error)
 finally:
     model = cache = None
     gc.collect()

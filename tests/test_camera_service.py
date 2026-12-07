@@ -192,6 +192,50 @@ def test_resident_handshake_uses_plain_usb_mode(service):
         assert camera.preview().size == (320, 240)
 
 
+@pytest.mark.parametrize("banner", [b"MPY: soft reboot\nWarning: startup\n", b"startup fragment "])
+def test_resident_hello_ignores_startup_text_but_requires_checked_reply(service, banner):
+    client, wire = client_for(service)
+    wire.outgoing.extend(banner)
+    with client:
+        assert client.status["protocol"] == "tinysr.camera.v1"
+        assert client.preview().size == (320, 240)
+
+
+def test_startup_text_does_not_hide_a_stale_hello(service):
+    client, wire = client_for(service)
+    original = wire.write
+
+    def replay(data):
+        count = original(data)
+        line, payload = bytes(wire.outgoing).split(b"\n", 1)
+        header = json.loads(line[5:])
+        header["id"] = "previous-session/1"
+        wire.outgoing[:] = b"startup\nTSR1 " + json.dumps(header).encode() + b"\n" + payload
+        return count
+
+    wire.write = replay
+    with pytest.raises(RuntimeError, match="invalid ID"), client:
+        pass
+    assert wire.closed
+
+
+def test_resident_startup_text_is_bounded(service):
+    client, wire = client_for(service)
+    wire.outgoing.extend(b"startup\n" * 2100)
+    with pytest.raises(RuntimeError, match="too large"), client:
+        pass
+    assert wire.closed
+
+
+def test_startup_text_is_not_ignored_during_normal_commands(service):
+    client, wire = client_for(service)
+    with client:
+        wire.outgoing.extend(b"unexpected console output\n")
+        with pytest.raises(RuntimeError, match="did not answer"):
+            client.preview()
+    assert wire.closed
+
+
 def test_file_lists_and_photo_open_with_micropython_string_rules(service, monkeypatch):
     from tinysr.device.openmv import service as device_service
 

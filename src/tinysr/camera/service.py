@@ -85,14 +85,25 @@ class CameraClient:
                     raise OSError("Camera command write stopped")
                 offset += count
             line = bytearray()
-            while not line.endswith(b"\n"):
-                line.extend(self._read(1, deadline))
-                if len(line) > 16384:
-                    raise RuntimeError("Camera reply header is too large")
-            if not line.startswith(b"TSR1 "):
-                raise RuntimeError(
-                    "TinyFaceSR app did not answer; install it and cold-reset the camera"
-                )
+            skipped = 0
+            while True:
+                while not line.endswith(b"\n"):
+                    line.extend(self._read(1, deadline))
+                    if skipped + len(line) > 16384:
+                        raise RuntimeError("Camera reply header is too large")
+                if line.startswith(b"TSR1 "):
+                    break
+                if command != "hello":
+                    raise RuntimeError(
+                        "TinyFaceSR app did not answer; install it and cold-reset the camera"
+                    )
+                # startup console text may arrive after USB reconnect; require our own reply
+                prefix = line.find(b"TSR1 ")
+                if prefix >= 0:
+                    line = line[prefix:]
+                    break
+                skipped += len(line)
+                line = bytearray()
             header = json.loads(line[5:])
             size = header["bytes"]
             if (

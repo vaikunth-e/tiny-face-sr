@@ -63,7 +63,10 @@ def run(camera, review, output, check=True, photo=None, roi=(96, 56, 128)):
         with ZipFile(output / "metrics_only.zip", "w", ZIP_DEFLATED) as archive:
             archive.write(output / "report.json", "report.json")
         if result["status"] != "complete":
-            raise RuntimeError("Camera execution failed; retain the report and console")
+            detail = result.get("stage", "unknown stage") + ": " + result.get("error_type", "unknown error")
+            if "error_errno" in result:
+                detail += ", errno " + str(result["error_errno"])
+            raise RuntimeError("Camera execution failed at " + detail + "; retain the report and console")
         if not check and hasattr(camera, "get_image"):
             image = camera.get_image(expected=(1024, 1024), timeout=60)
             image.save(output / "result.png")

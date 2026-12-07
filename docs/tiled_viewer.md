@@ -24,3 +24,17 @@ The physical camera was confirmed as firmware 5.0.1 with protocol 1.0.2 and boot
 The SDK decodes the transmitted frame to RGB888. The host saves those decoded pixels as PNG rather than introducing another JPEG encoding. This does not undo camera-side JPEG compression. The Computer results tab recognizes both new PNGs and previous JPEGs. The model and tile calculations are unchanged.
 
 Execution, stop, restart and resident-reconnection errors are preserved together rather than replacing the first error with a recovery error. Physical script execution, final-frame transfer and app restoration still require testing; successful version negotiation alone does not establish those operations.
+
+## Mounted camera files
+
+The GAN script locates TinyFaceSR using the same mount order as the resident app:
+`/sdcard`, `/sd`, `/flash`, then the older root layout. It uses that one folder
+for the selected photo and both verified model components. On firmware 5.0.1,
+the USB drive's TinyFaceSR folder is normally `/flash/TinyFaceSR` inside Python.
+The host's drive letter has no role in the temporary camera script.
+
+Failure reports distinguish locating the app, loading, converting and cropping
+the photo. They include a numeric errno when available. Detailed tracebacks stay
+in the local console file. The initial resident hello can skip bounded startup
+console text while waiting for its own reply; transaction IDs, protocol, byte
+counts and payload checksums are still checked. Other commands remain strict.

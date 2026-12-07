@@ -45,22 +45,31 @@ def test_legacy_firmware_is_refused_before_execution(reviewed, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "check,float_output", [(True, False), (False, False), (True, True)]
+    "check,float_output,photo,mount,photo_error",
+    [
+        (True, False, None, "/flash", False),
+        (False, False, None, "/flash", False),
+        (True, True, None, "/flash", False),
+        (False, False, "saved.bmp", "/flash", False),
+        (False, False, "saved.bmp", "/sdcard", False),
+        (False, False, "saved.bmp", "", False),
+        (False, False, "missing.bmp", "/flash", True),
+    ],
 )
 def test_device_retains_integer_cache_unloads_features_and_composes_on_camera(
-    reviewed, monkeypatch, check, float_output
+    reviewed, monkeypatch, check, float_output, photo, mount, photo_error
 ):
-    settings = host.settings_for(reviewed, check, None, (0, 0, 128))
+    settings = host.settings_for(reviewed, check, photo, (0, 0, 128))
     settings["tiles"] = settings["tiles"][:1]
     source = Path(host.__file__).parents[1] / "device/openmv/tiled_demo.py"
     script = source.read_text().replace("__SETTINGS__", repr(settings))
     original_open = open
     manifest = verified_review(reviewed)
     mapping = {
-        e["path"]: reviewed / "components" / manifest["components"][n]["file"]
+        mount + e["path"]: reviewed / "components" / manifest["components"][n]["file"]
         for n, e in settings["components"].items()
     }
-    writes, tile_inputs = [], []
+    writes, tile_inputs, photo_paths = [], [], []
 
     def camera_open(path, mode="r", *args, **kwargs):
         assert mode == "rb"
@@ -77,7 +86,7 @@ def test_device_retains_integer_cache_unloads_features_and_composes_on_camera(
     class Model:
         def __init__(self, path):
             self.name = next(
-                n for n, e in settings["components"].items() if e["path"] == path
+                n for n, e in settings["components"].items() if mount + e["path"] == path
             )
             if self.name == "enlargement":
                 assert "features" not in alive
@@ -110,6 +119,14 @@ def test_device_retains_integer_cache_unloads_features_and_composes_on_camera(
     class Image:
         def __init__(self, *args, **kwargs):
             self.flushed = False
+            if args and isinstance(args[0], str):
+                photo_paths.append(args[0])
+                assert args[0] == mount + "/TinyFaceSR/photos/" + photo
+                if photo_error:
+                    raise OSError(19, "ENODEV")
+
+        def format(self):
+            return 2
 
         def width(self):
             return 320
@@ -133,6 +150,13 @@ def test_device_retains_integer_cache_unloads_features_and_composes_on_camera(
             self.flushed = True
 
     monkeypatch.setitem(sys.modules, "ml", types.SimpleNamespace(Model=Model))
+
+    def stat(path):
+        if path != mount + "/TinyFaceSR/config.json":
+            raise OSError(19, "ENODEV")
+        return ()
+
+    monkeypatch.setitem(sys.modules, "os", types.SimpleNamespace(stat=stat))
     monkeypatch.setitem(
         sys.modules, "image", types.SimpleNamespace(Image=Image, RGB565=2, BICUBIC=1)
     )
@@ -161,7 +185,12 @@ def test_device_retains_integer_cache_unloads_features_and_composes_on_camera(
     with redirect_stdout(io.StringIO()), pytest.raises(KeyboardInterrupt):
         exec(compile(script, "<camera-demo>", "exec"), namespace)  # noqa: S102 -- execute the temporary device program in a simulated environment
     report = namespace["report"]
-    if float_output:
+    if photo_error:
+        assert report["status"] == "failed"
+        assert report["stage"] == "load_photo"
+        assert report["error_type"] == "OSError" and report["error_errno"] == 19
+        assert not tile_inputs and not alive
+    elif float_output:
         assert report["status"] == "failed" and report["error_type"] == "ValueError"
         assert not tile_inputs
     else:
@@ -182,6 +211,7 @@ def test_device_retains_integer_cache_unloads_features_and_composes_on_camera(
             assert namespace["full"].flushed
         else:
             assert not writes
+    assert photo_paths == ([mount + "/TinyFaceSR/photos/" + photo] if photo else [])
 
 
 def test_host_saves_received_result_only_on_pc(reviewed, tmp_path, monkeypatch):
@@ -274,3 +304,16 @@ def test_prediction_failure_is_not_hidden_by_stop_failure(
         host.run(Camera(), reviewed, tmp_path / "result")
     assert "original prediction" in str(failure.value)
     assert "cleanup timeout" in str(failure.value)
+
+
+def test_camera_error_stage_and_errno_reach_the_dialog(reviewed, tmp_path, monkeypatch):
+    failure = {"status": "failed", "stage": "load_photo", "error_type": "OSError", "error_errno": 19}
+    monkeypatch.setattr(host, "capture", lambda *args, **kwargs: failure)
+    camera = types.SimpleNamespace(
+        version=lambda: "5.0.1", stop=lambda: None, text=lambda: "", enable_fb=lambda: None
+    )
+    output = tmp_path / "failed"
+    with pytest.raises(RuntimeError, match="load_photo: OSError, errno 19"):
+        host.run(camera, reviewed, output)
+    assert json.loads((output / "report.json").read_text()) == failure
+    assert (output / "metrics_only.zip").exists()
