@@ -53,7 +53,7 @@ def audit():
 
 
 def library_models(root=None):
-    """List existing desktop checkpoints without loading their weights or creating files"""
+    """List existing desktop models without loading their weights or creating files"""
     folder = Path(root) if root is not None else project_root() / "models/library"
     if not folder.exists():
         return []
@@ -61,7 +61,7 @@ def library_models(root=None):
         (
             path
             for path in folder.iterdir()
-            if path.is_file() and not path.is_symlink() and path.suffix.lower() == ".pt"
+            if path.is_file() and not path.is_symlink() and path.suffix.lower() in (".pt", ".tflite")
         ),
         key=lambda path: path.name.casefold(),
     )

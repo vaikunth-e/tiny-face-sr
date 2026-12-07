@@ -61,7 +61,7 @@ class TorchResidual:
         return y[0].permute(1, 2, 0).cpu().numpy().copy()
 
 
-def interpreter(path):
+def interpreter(path, threads=1):
     """Use explicit builtin kernels without a default delegate for reproducible audits."""
     try:
         from ai_edge_litert.interpreter import Interpreter, OpResolverType
@@ -72,7 +72,7 @@ def interpreter(path):
             from tensorflow.lite.python.interpreter import Interpreter, OpResolverType
     runtime = Interpreter(
         model_path=str(path),
-        num_threads=1,
+        num_threads=threads,
         experimental_op_resolver_type=OpResolverType.BUILTIN_WITHOUT_DEFAULT_DELEGATES,
     )
     runtime.allocate_tensors()

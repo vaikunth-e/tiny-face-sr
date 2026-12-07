@@ -1,12 +1,18 @@
 """Shared desktop FaceSR inference with spatially variable inputs"""
 
 import numpy as np
+from pathlib import Path
 from PIL import Image
 from tinysr.common.io import sha256
 
 
 def load_predictor(checkpoint, device):
-    """Load the existing FaceSR architecture once for all inference calls"""
+    """Load a PyTorch checkpoint or integer export for the shared photo comparisons"""
+    if Path(checkpoint).suffix.lower() == ".tflite":
+        from tinysr.models.face_lite import load_predictor as load_integer
+
+        return load_integer(checkpoint)
+
     import torch
     from tinysr.common.device import select_device
     from tinysr.models.generative import generator
