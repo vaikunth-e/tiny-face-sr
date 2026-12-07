@@ -46,6 +46,12 @@ def operation_code(model, op):
     return max(code.builtinCode, code.deprecatedBuiltinCode)
 
 
+def is_constant(model, tensor):
+    """Identify stored data by its contents, not by whether its buffer number is zero"""
+    data = model.buffers[tensor.buffer].data
+    return data is not None and len(data) > 0
+
+
 def component(model, operators, input_index, output_index):
     """Retain one connected component and only its own tensors and constant buffers"""
     result = deepcopy(model)
@@ -117,7 +123,8 @@ def separate(raw, channels):
                     or options.fusedActivationFunction != fb.ActivationFunctionType.NONE):
                 raise ValueError("Enlargement requires unactivated stride-one 3x3 convolutions")
             # all other inputs must be constants, never an unpreserved skip connection
-            if any(not graph.tensors[int(index)].buffer for index in op.inputs[1:] if index >= 0):
+            if any(not is_constant(model, graph.tensors[int(index)])
+                   for index in op.inputs[1:] if index >= 0):
                 raise ValueError("Enlargement has another live input")
         elif options.blockSize != 2:
             raise ValueError("Expected three 2x pixel shuffles")
@@ -131,7 +138,8 @@ def separate(raw, channels):
     # a graph cut is valid only when the boundary is the sole nonconstant dependency
     for part in (first, second):
         available = set(part.subgraphs[0].inputs)
-        available.update(i for i, tensor in enumerate(part.subgraphs[0].tensors) if tensor.buffer)
+        available.update(i for i, tensor in enumerate(part.subgraphs[0].tensors)
+                         if is_constant(part, tensor))
         for op in part.subgraphs[0].operators:
             if any(int(index) not in available for index in op.inputs if index >= 0):
                 raise ValueError("Graph cut would omit a live dependency")
@@ -145,12 +153,13 @@ def fixed_shape(model, shape):
     graph = model.subgraphs[0]
     graph.tensors[int(graph.inputs[0])].shape = list(shape)
     for op in graph.operators:
-        # a commutative scalar multiply can place its constant before the live image
-        live = [graph.tensors[int(index)] for index in op.inputs
-                if index >= 0 and not graph.tensors[int(index)].buffer]
-        value = list(live[0].shape)
+        inputs = [graph.tensors[int(index)] for index in op.inputs if index >= 0]
+        value = list(inputs[0].shape)
         code = operation_code(model, op)
-        if code == fb.BuiltinOperator.CONV_2D:
+        if code in (fb.BuiltinOperator.ADD, fb.BuiltinOperator.MUL):
+            # scalars can appear before images even when computed by another operator
+            value = list(np.broadcast_shapes(*(tensor.shape for tensor in inputs)))
+        elif code == fb.BuiltinOperator.CONV_2D:
             value[-1] = int(graph.tensors[int(op.inputs[1])].shape[0])
             options = op.builtinOptions
             if (options.padding != fb.Padding.SAME or options.strideH != 1
@@ -159,8 +168,7 @@ def fixed_shape(model, shape):
         elif code == fb.BuiltinOperator.DEPTH_TO_SPACE:
             factor = op.builtinOptions.blockSize
             value = [value[0], value[1] * factor, value[2] * factor, value[3] // factor**2]
-        elif code not in (fb.BuiltinOperator.ADD, fb.BuiltinOperator.MUL,
-                          fb.BuiltinOperator.RELU, fb.BuiltinOperator.RELU6,
+        elif code not in (fb.BuiltinOperator.RELU, fb.BuiltinOperator.RELU6,
                           fb.BuiltinOperator.QUANTIZE):
             raise ValueError("Unsupported operator in feature extraction: " + str(code))
         for index in op.outputs:
@@ -179,7 +187,7 @@ def array_bound(model):
     """Report the largest live array shape, not the allocator's arena or total peak"""
     fb = schema()
     return max(int(np.prod(tensor.shape)) * (4 if tensor.type == fb.TensorType.INT32 else 1)
-               for tensor in model.subgraphs[0].tensors if not tensor.buffer)
+               for tensor in model.subgraphs[0].tensors if not is_constant(model, tensor))
 
 
 def prepare(source, output, side=128, core=16):

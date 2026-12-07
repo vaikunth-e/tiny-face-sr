@@ -8,13 +8,13 @@ import pytest
 fb = pytest.importorskip("ai_edge_litert.schema_py_generated")
 
 from tinysr.common.io import sha256
-from tinysr.conversion.face_split import pack, prepare, separate, unpack
+from tinysr.conversion.face_split import is_constant, pack, prepare, separate, unpack
 from tinysr.models.face_lite import SCHEMA, SEMANTICS
 from tinysr.models.face_split import SplitFace, regions, resize
 from tinysr.models.runtime import interpreter
 
 
-def fixture_model(path, channels=4, blocks=1):
+def fixture_model(path, channels=4, blocks=1, nonzero_empty_buffers=False):
     """Build a nonzero residual model with the same enlargement geometry as the GAN"""
     rng = np.random.default_rng(19)
     model, graph = fb.ModelT(), fb.SubGraphT()
@@ -101,6 +101,12 @@ def fixture_model(path, channels=4, blocks=1):
                    options, fb.BuiltinOptions.DepthToSpaceOptions)
     value = conv(value, 3, scale=0.003, zero=5)
     graph.inputs, graph.outputs = [low], [value]
+    if nonzero_empty_buffers:
+        # converter exports can assign distinct empty buffers to all runtime tensors
+        for item in graph.tensors:
+            if not is_constant(model, item):
+                item.buffer = len(model.buffers)
+                model.buffers.append(fb.BufferT())
     path.write_bytes(pack(model))
     metadata = {"schema": SCHEMA, "semantics": SEMANTICS,
                 "model_sha256": sha256(path), "objective": "synthetic_test",
@@ -110,9 +116,9 @@ def fixture_model(path, channels=4, blocks=1):
     return path
 
 
-@pytest.fixture
-def split(tmp_path):
-    source = fixture_model(tmp_path / "model.tflite")
+@pytest.fixture(params=[False, True], ids=["buffer-zero", "nonzero-empty-buffers"])
+def split(tmp_path, request):
+    source = fixture_model(tmp_path / "model.tflite", nonzero_empty_buffers=request.param)
     folder = tmp_path / "split"
     prepare(source, folder, side=13, core=4)
     return source, folder
@@ -159,7 +165,7 @@ def test_graph_cut_preserves_constants_quantization_and_operator_versions(split)
             for field in ("scale", "zeroPoint"):
                 np.testing.assert_array_equal(getattr(tensor.quantization,field), getattr(previous.quantization,field))
             assert tensor.quantization.quantizedDimension == previous.quantization.quantizedDimension
-            if tensor.buffer:
+            if is_constant(part, tensor):
                 np.testing.assert_array_equal(part.buffers[tensor.buffer].data,
                                               original.buffers[previous.buffer].data)
 
@@ -263,8 +269,10 @@ def test_split_predictor_keeps_the_existing_compositor_contract(split):
     np.testing.assert_array_equal(np.asarray(actual), np.asarray(expected))
 
 
-def test_nominal_c64_b16_components_allocate_without_the_64_mib_array(tmp_path):
-    source = fixture_model(tmp_path / "model.tflite", channels=64, blocks=16)
+@pytest.mark.parametrize("empty_buffers", [False, True])
+def test_nominal_c64_b16_components_allocate_without_the_64_mib_array(tmp_path, empty_buffers):
+    source = fixture_model(tmp_path / "model.tflite", channels=64, blocks=16,
+                           nonzero_empty_buffers=empty_buffers)
     manifest = prepare(source, tmp_path / "split")
     features, enlargement = (manifest["components"][name] for name in ("features", "enlargement"))
     assert features["largest_individual_array_bytes"] == 1024**2
@@ -297,3 +305,50 @@ def test_review_retains_a_failed_parity_report_instead_of_accepting_similar_pixe
         report = json.loads(archive.read("report.json"))
     assert report["status"] == "failed_parity"
     assert all(row["raw_max_absolute_error"] > 0 for row in report["cases"])
+
+
+def test_buffer_numbers_do_not_decide_whether_tensor_data_is_constant(tmp_path):
+    source = fixture_model(tmp_path / "model.tflite", nonzero_empty_buffers=True)
+    model = unpack(source.read_bytes())
+    graph = model.subgraphs[0]
+    assert graph.tensors[int(graph.inputs[0])].buffer > 0
+    assert not is_constant(model, graph.tensors[int(graph.inputs[0])])
+    kernel = graph.tensors[int(graph.operators[0].inputs[1])]
+    assert is_constant(model, kernel)
+    # an all-zero weight buffer still contains stored constants
+    model.buffers[kernel.buffer].data = np.zeros_like(model.buffers[kernel.buffer].data)
+    assert is_constant(model, kernel)
+
+
+def test_shape_propagation_handles_an_operator_computed_scalar_before_the_image(tmp_path):
+    from copy import deepcopy
+
+    source = fixture_model(tmp_path / "model.tflite", nonzero_empty_buffers=True)
+    model = unpack(source.read_bytes())
+    graph = model.subgraphs[0]
+    position = next(i for i, op in enumerate(graph.operators)
+                    if model.operatorCodes[op.opcodeIndex].builtinCode == fb.BuiltinOperator.MUL)
+    multiply = graph.operators[position]
+    scalar = int(multiply.inputs[0])
+    computed = deepcopy(graph.tensors[scalar])
+    computed.name, computed.buffer = b"computed_scalar", 0
+    graph.tensors.append(computed)
+    computed_index = len(graph.tensors) - 1
+    code = fb.OperatorCodeT()
+    code.builtinCode = code.deprecatedBuiltinCode = fb.BuiltinOperator.QUANTIZE
+    code.version = 2
+    model.operatorCodes.append(code)
+    operation = fb.OperatorT()
+    operation.opcodeIndex = len(model.operatorCodes) - 1
+    operation.inputs, operation.outputs = [scalar], [computed_index]
+    graph.operators.insert(position, operation)
+    multiply.inputs = [computed_index, int(multiply.inputs[1])]
+    source.write_bytes(pack(model))
+    metadata_path = source.with_suffix(".json")
+    metadata = json.loads(metadata_path.read_text())
+    metadata["model_sha256"] = sha256(source)
+    metadata_path.write_text(json.dumps(metadata))
+    folder = tmp_path / "split"
+    prepare(source, folder, side=13, core=4)
+    values = np.random.default_rng(61).integers(-128,128,(1,13,17,3),dtype=np.int8)
+    np.testing.assert_array_equal(SplitFace(folder).raw(values), invoke(interpreter(source), values))
