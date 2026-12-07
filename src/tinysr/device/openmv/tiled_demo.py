@@ -1,0 +1,154 @@
+# run the accepted split model without writing photographs or results to flash
+import gc
+import time
+import json
+import hashlib
+import binascii
+import ml
+import image
+
+settings = __SETTINGS__
+report = {"run_id": settings["run_id"], "status": "failed", "stage": "start",
+          "full_pipeline_measured": False, "image_quality_measured": False}
+model = None
+cache = bytearray(128 * 128 * 64)
+source = full = None
+
+
+def load(name):
+    entry = settings["components"][name]
+    digest = hashlib.sha256()
+    with open(entry["path"], "rb") as stream:
+        while True:
+            chunk = stream.read(4096)
+            if not chunk:
+                break
+            digest.update(chunk)
+    if binascii.hexlify(digest.digest()).decode() != entry["sha256"]:
+        raise ValueError("Installed model checksum differs")
+    current = ml.Model(entry["path"])
+    for key in ("input", "output"):
+        expected = entry[key]
+        if (list(getattr(current, key + "_shape")[0]) != expected["shape"]
+                or getattr(current, key + "_dtype")[0] != "b"
+                or getattr(current, key + "_zero_point")[0] != expected["zero_point"]
+                or abs(getattr(current, key + "_scale")[0] - expected["scale"]) > 0.0000001):
+            raise ValueError("Component tensor metadata differs")
+    return current
+
+
+def retain(current, inputs, outputs):
+    value = outputs[0]
+    if value.itemsize != 1 or str(value.dtype) not in ("98", "b", "int8"):
+        raise ValueError("Raw INT8 output is required")
+    # copy into owned storage before releasing the feature interpreter
+    cache[:] = memoryview(value)
+    if len(cache) != 128 * 128 * 64:
+        raise ValueError("Unexpected feature byte count")
+
+
+def fill_rgb(destination, shape, dtype):
+    if source is None:
+        for i in range(len(destination)):
+            destination[i] = (i * 13 + 37) % 256
+    else:
+        scale = settings["components"]["features"]["input"]["scale"]
+        zero = settings["components"]["features"]["input"]["zero_point"]
+        for y in range(128):
+            for x in range(128):
+                rgb = source.get_pixel(x, y)
+                for c in range(3):
+                    value = max(-128, min(127, int(round(rgb[c] / 255.0 / scale + zero))))
+                    destination[(y * 128 + x) * 3 + c] = value & 255
+
+
+def fill_tile(destination, shape, dtype):
+    view = memoryview(cache)
+    for y in range(20):
+        begin = ((top + y) * 128 + left) * 64
+        destination[y * 1280:(y + 1) * 1280] = view[begin:begin + 1280]
+
+
+def compose(current, inputs, outputs):
+    value = outputs[0]
+    if value.itemsize != 1 or str(value.dtype) not in ("98", "b", "int8"):
+        raise ValueError("Enlargement did not return signed INT8")
+    if settings["check"]:
+        return None
+    flat = value.reshape((160 * 160 * 3,))
+    scale = settings["components"]["enlargement"]["output"]["scale"]
+    zero = settings["components"]["enlargement"]["output"]["zero_point"]
+    for y in range(y0 * 8, y1 * 8):
+        for x in range(x0 * 8, x1 * 8):
+            offset = ((y - top * 8) * 160 + x - left * 8) * 3
+            background = full.get_pixel(x, y)
+            rgb = tuple(max(0, min(255, int(round(background[c] +
+                        (int(flat[offset + c]) - zero) * scale * 255)))) for c in range(3))
+            full.set_pixel(x, y, rgb)
+    return None
+
+
+try:
+    if not settings["check"]:
+        report["stage"] = "capture"
+        if settings["photo"]:
+            frame = image.Image(settings["photo"])
+            if frame.format() != image.RGB565:
+                frame = frame.to_rgb565()
+        else:
+            import sensor
+            sensor.reset()
+            sensor.set_pixformat(sensor.RGB565)
+            sensor.set_framesize(sensor.QVGA)
+            sensor.skip_frames(time=1000)
+            frame = sensor.snapshot()
+        x, y, side = settings["roi"]
+        if min(x, y) < 0 or side < 1 or x + side > frame.width() or y + side > frame.height():
+            raise ValueError("Square crop is outside the photograph")
+        source = frame.copy(roi=(x, y, side, side), x_scale=128 / side,
+                            y_scale=128 / side, hint=image.BICUBIC)
+        frame = None
+        gc.collect()
+    report["stage"] = "features"
+    print("TINYSR_SPLIT_STAGE|extracting INT8 features")
+    model = load("features")
+    begin = time.ticks_ms()
+    model.predict([fill_rgb], callback=retain)
+    report["feature_ms"] = time.ticks_diff(time.ticks_ms(), begin)
+    model = None
+    gc.collect()
+    report["retained_feature_bytes"] = len(cache)
+    report["heap_after_feature_unload"] = gc.mem_free()
+    # allocate the final image after releasing the larger feature interpreter
+    full = image.Image(1024, 1024, image.RGB565, copy_to_fb=True)
+    if source is not None:
+        full.draw_image(source, 0, 0, x_scale=8, y_scale=8, hint=image.BICUBIC)
+    source = None
+    gc.collect()
+    report["stage"] = "enlargement"
+    model = load("enlargement")
+    report["heap_with_cache_and_enlargement"] = gc.mem_free()
+    begin = time.ticks_ms()
+    tasks = settings["tiles"][:1] if settings["check"] else settings["tiles"]
+    for number, tile in enumerate(tasks):
+        y0, y1, top, x0, x1, left = tile
+        model.predict([fill_tile], callback=compose)
+        print("TINYSR_SPLIT_STAGE|tile " + str(number + 1) + "/" + str(len(tasks)))
+    report["enlargement_and_composition_ms"] = time.ticks_diff(time.ticks_ms(), begin)
+    report["tiles_completed"] = len(tasks)
+    model = cache = None
+    gc.collect()
+    if not settings["check"]:
+        report["stage"] = "transfer"
+        full.flush()
+    report["status"] = "complete"
+except Exception as error:
+    report["error_type"] = type(error).__name__
+    print("TINYSR_SPLIT_STAGE|" + str(error))
+finally:
+    model = cache = None
+    gc.collect()
+print("TINYSR_SPLIT_REPORT|" + json.dumps(report))
+# retain the framebuffer until the host has downloaded it and stops this script
+while True:
+    time.sleep_ms(100)

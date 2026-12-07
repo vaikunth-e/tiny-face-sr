@@ -1,0 +1,215 @@
+"""Exercise camera-owned cache lifetime, composition and PC-only result saving"""
+
+import gc
+import io
+import json
+import sys
+import time
+import types
+from contextlib import redirect_stdout
+from pathlib import Path
+
+import numpy as np
+import pytest
+from test_split_camera import reviewed as reviewed  # noqa: PLC0414 -- shared pytest fixture
+from tinysr.evaluation import tiled_demo as host
+from tinysr.evaluation.split_camera import verified_review
+
+
+def test_plan_covers_output_once_with_original_shifted_windows(reviewed):
+    settings = host.settings_for(reviewed, False, None, (96, 56, 128))
+    counts = np.zeros((128, 128), dtype=np.uint8)
+    assert len(settings["tiles"]) == 64
+    for y0, y1, top, x0, x1, left in settings["tiles"]:
+        counts[y0:y1, x0:x1] += 1
+        assert 0 <= top <= 108 and 0 <= left <= 108
+        assert top <= y0 < y1 <= top + 20
+        assert left <= x0 < x1 <= left + 20
+    assert np.all(counts == 1)
+
+
+@pytest.mark.parametrize(
+    "photo", ["../photo.bmp", "C:photo.bmp", "a/b.jpg", "a\\b.jpg"]
+)
+def test_photo_path_cannot_escape_camera_photo_folder(reviewed, photo):
+    with pytest.raises(ValueError):
+        host.settings_for(reviewed, False, photo, (0, 0, 128))
+
+
+def test_legacy_firmware_is_refused_before_execution(reviewed, tmp_path):
+    camera = types.SimpleNamespace(version=lambda: "4.5.9")
+    with pytest.raises(RuntimeError, match="5.0.1"):
+        host.run(camera, reviewed, tmp_path / "result")
+    assert not (tmp_path / "result").exists()
+
+
+@pytest.mark.parametrize(
+    "check,float_output", [(True, False), (False, False), (True, True)]
+)
+def test_device_retains_integer_cache_unloads_features_and_composes_on_camera(
+    reviewed, monkeypatch, check, float_output
+):
+    settings = host.settings_for(reviewed, check, None, (0, 0, 128))
+    settings["tiles"] = settings["tiles"][:1]
+    source = Path(host.__file__).parents[1] / "device/openmv/tiled_demo.py"
+    script = source.read_text().replace("__SETTINGS__", repr(settings))
+    original_open = open
+    manifest = verified_review(reviewed)
+    mapping = {
+        e["path"]: reviewed / "components" / manifest["components"][n]["file"]
+        for n, e in settings["components"].items()
+    }
+    writes, tile_inputs = [], []
+
+    def camera_open(path, mode="r", *args, **kwargs):
+        assert mode == "rb"
+        return original_open(mapping[str(path)], mode, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", camera_open)
+    feature = (
+        np.arange(128 * 128 * 64, dtype=np.int64)
+        .astype(np.int8)
+        .reshape(1, 128, 128, 64)
+    )
+    alive = set()
+
+    class Model:
+        def __init__(self, path):
+            self.name = next(
+                n for n, e in settings["components"].items() if e["path"] == path
+            )
+            if self.name == "enlargement":
+                assert "features" not in alive
+            alive.add(self.name)
+            e = settings["components"][self.name]
+            for key in ("input", "output"):
+                for field, value in (
+                    ("shape", e[key]["shape"]),
+                    ("dtype", "b"),
+                    ("scale", e[key]["scale"]),
+                    ("zero_point", e[key]["zero_point"]),
+                ):
+                    setattr(self, key + "_" + field, [value])
+
+        def predict(self, inputs, callback):
+            data = bytearray(int(np.prod(self.input_shape[0])))
+            inputs[0](data, self.input_shape[0], "b")
+            if self.name == "features":
+                value = feature.astype(np.float32) if float_output else feature
+            else:
+                tile_inputs.append(bytes(data))
+                value = np.full((1, 160, 160, 3), 15, dtype=np.int8)
+            return callback(self, inputs, [value])
+
+        def __del__(self):
+            alive.discard(self.name)
+            if self.name == "features":
+                feature.fill(0)
+
+    class Image:
+        def __init__(self, *args, **kwargs):
+            self.flushed = False
+
+        def width(self):
+            return 320
+
+        def height(self):
+            return 240
+
+        def copy(self, **kwargs):
+            return Image()
+
+        def get_pixel(self, x, y):
+            return (100, 110, 120)
+
+        def draw_image(self, *args, **kwargs):
+            pass
+
+        def set_pixel(self, x, y, rgb):
+            writes.append((x, y, rgb))
+
+        def flush(self):
+            self.flushed = True
+
+    monkeypatch.setitem(sys.modules, "ml", types.SimpleNamespace(Model=Model))
+    monkeypatch.setitem(
+        sys.modules, "image", types.SimpleNamespace(Image=Image, RGB565=2, BICUBIC=1)
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "sensor",
+        types.SimpleNamespace(
+            reset=lambda: None,
+            set_pixformat=lambda x: None,
+            set_framesize=lambda x: None,
+            skip_frames=lambda **kw: None,
+            snapshot=Image,
+            RGB565=2,
+            QVGA=1,
+        ),
+    )
+    monkeypatch.setattr(gc, "mem_free", lambda: 123456, raising=False)
+    monkeypatch.setattr(time, "ticks_ms", lambda: 1, raising=False)
+    monkeypatch.setattr(time, "ticks_diff", lambda a, b: a - b, raising=False)
+
+    def stop(milliseconds):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(time, "sleep_ms", stop, raising=False)
+    namespace = {}
+    with redirect_stdout(io.StringIO()), pytest.raises(KeyboardInterrupt):
+        exec(compile(script, "<camera-demo>", "exec"), namespace)  # noqa: S102 -- execute the temporary device program in a simulated environment
+    report = namespace["report"]
+    if float_output:
+        assert report["status"] == "failed" and report["error_type"] == "ValueError"
+        assert not tile_inputs
+    else:
+        assert (
+            report["status"] == "complete"
+            and report["retained_feature_bytes"] == 1048576
+        )
+        expected = (
+            np.arange(128 * 128 * 64, dtype=np.int64)
+            .astype(np.int8)
+            .reshape(128, 128, 64)[:20, :20]
+            .tobytes()
+        )
+        assert tile_inputs == [expected]
+        if not check:
+            assert len(writes) == 128 * 128
+            assert all(rgb == (105, 115, 125) for _, _, rgb in writes)
+            assert namespace["full"].flushed
+        else:
+            assert not writes
+
+
+def test_host_saves_received_result_only_on_pc(reviewed, tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        host, "capture", lambda *a, **kw: {"status": "complete", "tiles_completed": 64}
+    )
+
+    class Camera:
+        stopped = 0
+
+        def version(self):
+            return "5.0.1"
+
+        def stop(self):
+            self.stopped += 1
+
+        def text(self):
+            return ""
+
+        def enable_fb(self):
+            pass
+
+        def get_jpeg(self, expected, timeout):
+            assert expected == (1024, 1024)
+            return b"test-transfer-bytes"
+
+    output = tmp_path / "result"
+    camera = Camera()
+    host.run(camera, reviewed, output, check=False)
+    assert (output / "result.jpg").read_bytes() == b"test-transfer-bytes"
+    assert json.loads((output / "status.json").read_text())["status"] == "complete"
+    assert camera.stopped == 2
