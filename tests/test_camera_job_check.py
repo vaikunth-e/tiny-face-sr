@@ -183,3 +183,45 @@ def test_outgoing_traffic_cannot_pass_even_when_device_calculation_completes(rev
                   factory=Camera, restore=lambda *_: None, resident=lambda *_: None)
     report = json.loads((tmp_path / "notquiet/report.json").read_text())
     assert report["device"]["inference_completed"] is True and report["status"] == "result_failed"
+
+
+def test_default_photo_discovery_runs_without_contacting_a_resident_app(reviewed, tmp_path, monkeypatch):
+    root = tmp_path / "camera"
+    (root / "TinyFaceSR/photos").mkdir(parents=True)
+    (root / ".openmv_disk").touch()
+    (root / "TinyFaceSR/photos/saved.bmp").write_bytes(b"filename only; not decoded on the host")
+    monkeypatch.setattr(check.os, "listdrives", lambda: [str(root)], raising=False)
+    monkeypatch.setattr(check, "CameraClient", lambda *_: pytest.fail("do not depend on the resident app"))
+    events = []
+    result = check.run(reviewed, "features", tmp_path / "result", "fixture",
+                       factory=factory_for(events), restore=lambda *_: None, resident=lambda *_: None)
+    assert result["status"] == "passed" and events == ["prepare", "execute", "close"]
+
+
+def test_photo_discovery_prefers_bmp_and_ignores_directories_and_nonimages(tmp_path):
+    root = tmp_path / "camera"
+    photos = root / "TinyFaceSR/photos"
+    photos.mkdir(parents=True)
+    (root / ".openmv_disk").touch()
+    for name in ("a.jpg", "b.bmp", "notes.txt"):
+        (photos / name).touch()
+    (photos / "a.bmp").mkdir()
+    assert check.choose_photo(root) == "b.bmp"
+
+
+def test_missing_camera_marker_is_refused_before_usb_is_opened(reviewed, tmp_path):
+    events = []
+    with pytest.raises(ValueError, match="mounted OPENMV"):
+        check.run(reviewed, "features", tmp_path / "result", "fixture", camera_root=tmp_path,
+                  factory=factory_for(events))
+    assert not events and not (tmp_path / "result").exists()
+
+
+def test_multiple_camera_drives_require_an_explicit_choice(tmp_path, monkeypatch):
+    roots = [tmp_path / "one", tmp_path / "two"]
+    for root in roots:
+        root.mkdir()
+        (root / ".openmv_disk").touch()
+    monkeypatch.setattr(check.os, "listdrives", lambda: list(map(str, roots)), raising=False)
+    with pytest.raises(ValueError, match="one mounted"):
+        check.choose_photo()

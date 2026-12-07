@@ -2,6 +2,8 @@
 
 Run `python -m tinysr.evaluation.camera_job_check features` from the repository root, with the viewer and IDE closed and a saved camera photo available. This uses the accepted components already installed from `work/split_int8_02`. It does not install models or replace camera boot files.
 
+Default filename discovery reads `TinyFaceSR/photos` on the mounted drive identified by `.openmv_disk`, before opening the job connection. It does not require the resident application to answer. BMP files are preferred; names are sorted within that preference. Supply `--camera-root` to choose a drive, or `--photo` to choose a filename explicitly. Photo content is opened only by the camera during calculation.
+
 The check keeps the shared device calculation, its 128-pixel input and its raw INT8 feature copy. It prepares an OpenMV logical channel while the camera is idle, verifies the job identity, and sends one start request. During calculation the host only receives camera events. Active SDK requests are forbidden until the camera announces completion. An observation timeout or lost USB connection closes the host connection without stop, resynchronization or restart commands.
 
 Firmware is pinned to the observed 5.0.1 and the Python SDK to 1.0.9. CRC and sequence validation remain enabled. Per-frame ACKs are disabled for this diagnostic session: inspection of the tagged firmware found that it can request ACKs even when `send_event(wait_ack=False)` is used. This avoids making computation depend on a host acknowledgement. Normal application connections negotiate their own settings afterward.

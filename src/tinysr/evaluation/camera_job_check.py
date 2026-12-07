@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import re
 from pathlib import Path
 from time import monotonic, sleep
@@ -97,7 +98,37 @@ def wait_resident(port):
             sleep(0.2)
 
 
-def run(review, action, output, port, *, proof=None, photo=None, roi=(96, 56, 128),
+def choose_photo(camera_root=None):
+    """Read only saved filenames on the mounted camera before opening job USB"""
+    if camera_root is not None:
+        roots = [Path(camera_root)]
+    elif hasattr(os, "listdrives"):
+        roots = [Path(drive) for drive in os.listdrives()]
+    elif os.name == "nt":
+        roots = [Path(chr(letter) + ":/") for letter in range(ord("A"), ord("Z") + 1)]
+    else:
+        roots = []
+    cameras = []
+    for root in roots:
+        try:
+            if (root / ".openmv_disk").is_file():
+                cameras.append(root)
+        except OSError:
+            continue
+    if len(cameras) != 1:
+        raise ValueError("Expected one mounted OPENMV drive; supply --camera-root or --photo")
+    folder = cameras[0] / "TinyFaceSR/photos"
+    photos = sorted(
+        (path for path in folder.iterdir()
+         if path.is_file() and path.suffix.lower() in (".bmp", ".jpg", ".jpeg", ".png")),
+        key=lambda path: (path.suffix.lower() != ".bmp", path.name.casefold()),
+    )
+    if not photos:
+        raise ValueError("No saved image was found in the camera's TinyFaceSR/photos folder")
+    return photos[0].name
+
+
+def run(review, action, output, port, *, proof=None, photo=None, roi=(96, 56, 128), camera_root=None,
         timeout=7200, factory=JobCamera, restore=restart_resident, resident=wait_resident):
     """Execute once; close without stop/reconnect if completion is unconfirmed"""
     manifest = verified_review(review)
@@ -106,12 +137,8 @@ def run(review, action, output, port, *, proof=None, photo=None, roi=(96, 56, 12
     if action == "demo" and (proof is None or not proof_matches(json.loads(Path(proof).read_text()), manifest)):
         raise ValueError("A matching passed quiet feature report is required first")
     if photo is None:
-        # list filenames before the SDK job starts, never during native computation
-        with CameraClient(port) as client:
-            photos = client.files("photos")
-        if not photos:
-            raise ValueError("Save a camera photo in the viewer before this check")
-        photo = photos[0]
+        # filename discovery does not require the resident application to be running
+        photo = choose_photo(camera_root)
     settings = settings_for(review, False, photo, roi, feature_only=action == "features")
     settings["job_channel"] = "sr" + settings["run_id"][:10]
     script = script_for(settings)
@@ -296,7 +323,7 @@ def main():
                 break
     print("Close the viewer and IDE. Do not browse or write the camera drive during this check.")
     run(args.review, args.action, args.output or next_output(), port, proof=proof,
-        photo=args.photo, roi=args.roi, timeout=args.timeout)
+        photo=args.photo, roi=args.roi, timeout=args.timeout, camera_root=args.camera_root)
 
 
 if __name__ == "__main__":
