@@ -109,6 +109,7 @@ def start():
     from service import CameraService, serve
 
     # the RT1062 has no pyb module; use its existing MicroPython USB console
-    micropython.kbd_intr(-1)
+    # commands arrive as JSON; keep interrupts enabled for the SDK's script stop
+    micropython.kbd_intr(3)
     usb = USBStream()
     serve(CameraService(root, Hardware()), usb, time)

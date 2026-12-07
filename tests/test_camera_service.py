@@ -229,11 +229,31 @@ def test_file_lists_and_photo_open_with_micropython_string_rules(service, monkey
 def test_rt1062_startup_imports_and_runs_without_pyb():
     namespace, _, _, keyboard, sensor_calls, started = rt1062_boot()
     namespace["start"]()
-    assert keyboard == [-1]
+    assert keyboard == [3]
     assert sensor_calls == ["reset", "rgb565", "qvga", {"time": 1000}]
     assert len(started) == 1
     assert started[0][0][0] == "/TinyFaceSR"
     assert isinstance(started[0][1], namespace["USBStream"])
+
+
+def test_resident_boot_allows_official_script_stop():
+    official = pytest.importorskip("openmv")
+    namespace, _, _, keyboard, _, _ = rt1062_boot()
+    namespace["start"]()
+    running = True
+
+    def ioctl(channel, command):
+        nonlocal running
+        # OpenMV 5.0.1 ignores STDIN_STOP when mp_interrupt_char is -1
+        assert keyboard[-1] != -1, "Resident app disables the firmware stop request"
+        running = False
+
+    sdk = object.__new__(official.Camera)
+    sdk.get_channel = lambda **kwargs: 1
+    sdk._channel_ioctl = ioctl
+    sdk.read_status = lambda: {"stdin": running}
+    sdk.stop(timeout=0.1)
+    assert not running
 
 
 def test_rt1062_console_reads_only_ready_bytes():
