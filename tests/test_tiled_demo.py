@@ -45,19 +45,20 @@ def test_legacy_firmware_is_refused_before_execution(reviewed, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "check,float_output,photo,mount,photo_error",
+    "check,float_output,photo,mount,failure",
     [
-        (True, False, None, "/flash", False),
-        (False, False, None, "/flash", False),
-        (True, True, None, "/flash", False),
-        (False, False, "saved.bmp", "/flash", False),
-        (False, False, "saved.bmp", "/sdcard", False),
-        (False, False, "saved.bmp", "", False),
-        (False, False, "missing.bmp", "/flash", True),
+        (True, False, None, "/flash", None),
+        (False, False, None, "/flash", None),
+        (True, True, None, "/flash", None),
+        (False, False, "saved.bmp", "/flash", None),
+        (False, False, "saved.bmp", "/sdcard", None),
+        (False, False, "saved.bmp", "", None),
+        (False, False, "missing.bmp", "/flash", "photo"),
+        (False, False, "saved.bmp", "/flash", "model"),
     ],
 )
 def test_device_retains_integer_cache_unloads_features_and_composes_on_camera(
-    reviewed, monkeypatch, check, float_output, photo, mount, photo_error
+    reviewed, monkeypatch, check, float_output, photo, mount, failure
 ):
     settings = host.settings_for(reviewed, check, photo, (0, 0, 128))
     settings["tiles"] = settings["tiles"][:1]
@@ -90,8 +91,15 @@ def test_device_retains_integer_cache_unloads_features_and_composes_on_camera(
             )
             if self.name == "enlargement":
                 assert "features" not in alive
+            else:
+                # arena planning must run before the additional 1 MiB cache exists
+                assert namespace["cache"] is None
+                if failure == "model":
+                    raise ValueError("Failed to allocate tensors")
             alive.add(self.name)
             e = settings["components"][self.name]
+            self.len = e["bytes"]
+            self.ram = 1000
             for key in ("input", "output"):
                 for field, value in (
                     ("shape", e[key]["shape"]),
@@ -122,7 +130,7 @@ def test_device_retains_integer_cache_unloads_features_and_composes_on_camera(
             if args and isinstance(args[0], str):
                 photo_paths.append(args[0])
                 assert args[0] == mount + "/TinyFaceSR/photos/" + photo
-                if photo_error:
+                if failure == "photo":
                     raise OSError(19, "ENODEV")
 
         def format(self):
@@ -174,6 +182,7 @@ def test_device_retains_integer_cache_unloads_features_and_composes_on_camera(
         ),
     )
     monkeypatch.setattr(gc, "mem_free", lambda: 123456, raising=False)
+    monkeypatch.setattr(gc, "mem_alloc", lambda: 654321, raising=False)
     monkeypatch.setattr(time, "ticks_ms", lambda: 1, raising=False)
     monkeypatch.setattr(time, "ticks_diff", lambda a, b: a - b, raising=False)
 
@@ -185,7 +194,13 @@ def test_device_retains_integer_cache_unloads_features_and_composes_on_camera(
     with redirect_stdout(io.StringIO()), pytest.raises(KeyboardInterrupt):
         exec(compile(script, "<camera-demo>", "exec"), namespace)  # noqa: S102 -- execute the temporary device program in a simulated environment
     report = namespace["report"]
-    if photo_error:
+    if failure == "model":
+        assert report["status"] == "failed" and report["stage"] == "load_features"
+        assert report["error_type"] == "ValueError"
+        assert report["memory_stages"][0]["stage"] == "before_features_load"
+        assert report["memory_stages"][-1]["stage"] == "after_cleanup"
+        assert not tile_inputs and not alive
+    elif failure == "photo":
         assert report["status"] == "failed"
         assert report["stage"] == "load_photo"
         assert report["error_type"] == "OSError" and report["error_errno"] == 19
@@ -205,6 +220,10 @@ def test_device_retains_integer_cache_unloads_features_and_composes_on_camera(
             .tobytes()
         )
         assert tile_inputs == [expected]
+        stages = [row["stage"] for row in report["memory_stages"]]
+        assert stages.index("after_features_load") < stages.index("before_feature_copy")
+        assert stages.index("after_feature_copy") < stages.index("after_feature_unload")
+        assert report["features_arena_bytes"] == report["enlargement_arena_bytes"] == 1000
         if not check:
             assert len(writes) == 128 * 128
             assert all(rgb == (105, 115, 125) for _, _, rgb in writes)

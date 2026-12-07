@@ -11,10 +11,18 @@ import image
 
 settings = __SETTINGS__
 report = {"run_id": settings["run_id"], "status": "failed", "stage": "start",
-          "full_pipeline_measured": False, "image_quality_measured": False}
+          "full_pipeline_measured": False, "image_quality_measured": False,
+          "memory_stages": []}
 model = None
-cache = bytearray(128 * 128 * 64)
+cache = None
 source = full = None
+
+
+def memory(stage):
+    # heap counters include GC-owned model memory; do not add the arena a second time
+    report["memory_stages"].append({"stage": stage,
+        "python_heap_free_bytes": gc.mem_free(),
+        "python_heap_allocated_bytes": gc.mem_alloc()})
 
 
 def app_root():
@@ -29,8 +37,8 @@ def app_root():
     raise OSError("TinyFaceSR/config.json was not found on a mounted camera drive")
 
 
-def load(name):
-    entry = settings["components"][name]
+def verify(entry):
+    # release checksum buffers and file objects before the loader asks for its arena
     digest = hashlib.sha256()
     with open(entry["path"], "rb") as stream:
         while True:
@@ -40,7 +48,17 @@ def load(name):
             digest.update(chunk)
     if binascii.hexlify(digest.digest()).decode() != entry["sha256"]:
         raise ValueError("Installed model checksum differs")
+
+
+def load(name):
+    entry = settings["components"][name]
+    verify(entry)
+    gc.collect()
+    memory("before_" + name + "_load")
     current = ml.Model(entry["path"])
+    report[name + "_model_bytes"] = int(current.len)
+    report[name + "_arena_bytes"] = int(current.ram)
+    memory("after_" + name + "_load")
     for key in ("input", "output"):
         expected = entry[key]
         if (list(getattr(current, key + "_shape")[0]) != expected["shape"]
@@ -52,13 +70,18 @@ def load(name):
 
 
 def retain(current, inputs, outputs):
+    global cache
     value = outputs[0]
     if value.itemsize != 1 or str(value.dtype) not in ("98", "b", "int8"):
         raise ValueError("Raw INT8 output is required")
-    # copy into owned storage before releasing the feature interpreter
-    cache[:] = memoryview(value)
+    report["stage"] = "retain_features"
+    gc.collect()
+    memory("before_feature_copy")
+    # allocate the owned copy only when features exist, after arena planning has finished
+    cache = bytearray(memoryview(value))
     if len(cache) != 128 * 128 * 64:
         raise ValueError("Unexpected feature byte count")
+    memory("after_feature_copy")
 
 
 def fill_rgb(destination, shape, dtype):
@@ -133,9 +156,11 @@ try:
                             y_scale=128 / side, hint=image.BICUBIC)
         frame = None
         gc.collect()
-    report["stage"] = "features"
-    print("TINYSR_SPLIT_STAGE|extracting INT8 features")
+    report["stage"] = "load_features"
+    print("TINYSR_SPLIT_STAGE|loading INT8 feature model")
     model = load("features")
+    report["stage"] = "predict_features"
+    print("TINYSR_SPLIT_STAGE|extracting INT8 features")
     begin = time.ticks_ms()
     model.predict([fill_rgb], callback=retain)
     report["feature_ms"] = time.ticks_diff(time.ticks_ms(), begin)
@@ -143,17 +168,20 @@ try:
     gc.collect()
     report["retained_feature_bytes"] = len(cache)
     report["heap_after_feature_unload"] = gc.mem_free()
+    memory("after_feature_unload")
     # allocate the final image after releasing the larger feature interpreter
+    report["stage"] = "allocate_output"
     full = image.Image(1024, 1024, image.RGB565, copy_to_fb=True)
     if source is not None:
         full.draw_image(source, 0, 0, x_scale=8, y_scale=8, hint=image.BICUBIC)
     source = None
     gc.collect()
-    report["stage"] = "enlargement"
+    report["stage"] = "load_enlargement"
     model = load("enlargement")
     report["heap_with_cache_and_enlargement"] = gc.mem_free()
     begin = time.ticks_ms()
     tasks = settings["tiles"][:1] if settings["check"] else settings["tiles"]
+    report["stage"] = "enlargement"
     for number, tile in enumerate(tasks):
         y0, y1, top, x0, x1, left = tile
         model.predict([fill_tile], callback=compose)
@@ -177,6 +205,7 @@ except Exception as error:
 finally:
     model = cache = None
     gc.collect()
+    memory("after_cleanup")
 print("TINYSR_SPLIT_REPORT|" + json.dumps(report))
 # retain the framebuffer until the host has downloaded it and stops this script
 while True:

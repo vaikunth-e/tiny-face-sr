@@ -38,3 +38,19 @@ the photo. They include a numeric errno when available. Detailed tracebacks stay
 in the local console file. The initial resident hello can skip bounded startup
 console text while waiting for its own reply; transaction IDs, protocol, byte
 counts and payload checksums are still checked. Other commands remain strict.
+
+## Feature-model allocation
+
+The owned 1 MiB feature copy is allocated in the raw-output callback, after the
+feature model has loaded and produced its output. It is retained while the
+feature interpreter is released. The script does not reserve this copy during
+the loader's temporary arena planning. Checksum file objects and buffers leave
+scope before garbage collection and model loading.
+
+The report records heap counters before and after each model load, around the
+feature copy, after the feature model is released and after cleanup. Successful
+loads also report model-file and tensor-arena sizes. Heap counters include
+GC-owned model allocations; adding the arena to those counters would count that
+memory twice. These snapshots do not measure the largest contiguous free block
+or the full pipeline's peak memory. A physical run must establish whether both
+model loading and the later owned copy fit.
