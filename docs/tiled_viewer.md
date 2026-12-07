@@ -54,3 +54,9 @@ GC-owned model allocations; adding the arena to those counters would count that
 memory twice. These snapshots do not measure the largest contiguous free block
 or the full pipeline's peak memory. A physical run must establish whether both
 model loading and the later owned copy fit.
+
+The temporary GAN program passes pixel coordinates as `(x, y)` pairs to
+`get_pixel` and `set_pixel`, matching the firmware 5.0.1 implementation. Reads
+request `rgbtuple=True` explicitly so normalization and composition receive
+three color channels. Tests require this argument format for both input pixels
+and output composition.

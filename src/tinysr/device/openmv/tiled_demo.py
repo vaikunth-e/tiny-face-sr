@@ -93,7 +93,8 @@ def fill_rgb(destination, shape, dtype):
         zero = settings["components"]["features"]["input"]["zero_point"]
         for y in range(128):
             for x in range(128):
-                rgb = source.get_pixel(x, y)
+                # firmware 5.0.1 parses coordinates as one two-element sequence
+                rgb = source.get_pixel((x, y), rgbtuple=True)
                 for c in range(3):
                     value = max(-128, min(127, int(round(rgb[c] / 255.0 / scale + zero))))
                     destination[(y * 128 + x) * 3 + c] = value & 255
@@ -118,10 +119,10 @@ def compose(current, inputs, outputs):
     for y in range(y0 * 8, y1 * 8):
         for x in range(x0 * 8, x1 * 8):
             offset = ((y - top * 8) * 160 + x - left * 8) * 3
-            background = full.get_pixel(x, y)
+            background = full.get_pixel((x, y), rgbtuple=True)
             rgb = tuple(max(0, min(255, int(round(background[c] +
                         (int(flat[offset + c]) - zero) * scale * 255)))) for c in range(3))
-            full.set_pixel(x, y, rgb)
+            full.set_pixel((x, y), rgb)
     return None
 
 

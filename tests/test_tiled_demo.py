@@ -113,6 +113,13 @@ def test_device_retains_integer_cache_unloads_features_and_composes_on_camera(
             data = bytearray(int(np.prod(self.input_shape[0])))
             inputs[0](data, self.input_shape[0], "b")
             if self.name == "features":
+                if not check:
+                    e = settings["components"]["features"]["input"]
+                    expected_rgb = bytes(
+                        max(-128, min(127, int(round(c / 255.0 / e["scale"] + e["zero_point"])))) & 255
+                        for c in (100, 110, 120)
+                    )
+                    assert data[:3] == expected_rgb
                 value = feature.astype(np.float32) if float_output else feature
             else:
                 tile_inputs.append(bytes(data))
@@ -145,13 +152,19 @@ def test_device_retains_integer_cache_unloads_features_and_composes_on_camera(
         def copy(self, **kwargs):
             return Image()
 
-        def get_pixel(self, x, y):
+        def get_pixel(self, coordinates, *, rgbtuple=None):
+            # match py_image_get_pixel's fixed two-element sequence parser
+            if not isinstance(coordinates, (tuple, list)):
+                raise TypeError("object 'int' isn't a tuple or list")
+            assert len(coordinates) == 2 and rgbtuple is True
             return (100, 110, 120)
 
         def draw_image(self, *args, **kwargs):
             pass
 
-        def set_pixel(self, x, y, rgb):
+        def set_pixel(self, coordinates, rgb):
+            assert isinstance(coordinates, (tuple, list)) and len(coordinates) == 2
+            x, y = coordinates
             writes.append((x, y, rgb))
 
         def flush(self):
