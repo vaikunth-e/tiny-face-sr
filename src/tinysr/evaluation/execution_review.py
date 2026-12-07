@@ -19,6 +19,7 @@ from tinysr.conversion.face_split import (
 )
 from tinysr.evaluation.split_camera import (
     RESERVE,
+    ProbeInterruptedError,
     capture,
     copy_verified,
     probe_script,
@@ -210,7 +211,7 @@ def clean(profiles, root):
     print("Removed only verified generated profile files:", len(targets))
 
 
-def measure(review, profiles, output, camera, repeats=3):
+def measure(review, profiles, output, camera, repeats=1):
     original = verified_review(review)
     profiles = read_profiles(profiles) if profiles else None
     if profiles and profiles["source_sha256"] != original["source_sha256"]:
@@ -226,6 +227,8 @@ def measure(review, profiles, output, camera, repeats=3):
         "physical_camera": True,
         "image_quality_measured": False,
         "pure_kernel_timing_measured": False,
+        "requested_repeats_per_loaded_model": repeats,
+        "repeated_prediction_stability_verified": False,
         "cases": {},
     }
 
@@ -235,17 +238,18 @@ def measure(review, profiles, output, camera, repeats=3):
             archive.write(output / "report.json", "report.json")
 
     tasks = [("enlargement-wrapped", original, "enlargement", "wrapped", repeats)]
-    if legacy:
-        tasks += [
-            ("enlargement-native", original, "enlargement", "native_base", repeats),
-            ("features-native", original, "features", "native_base", 1),
-        ]
-    else:
+    if not legacy:
         tasks += [("features-wrapped", original, "features", "wrapped", 1)]
     if profiles:
         tasks += [
             (name, profiles, name, "wrapped", repeats)
             for name in profiles["components"]
+        ]
+    if legacy:
+        # preserve supported timing results before trying an undocumented interface
+        tasks += [
+            ("enlargement-native", original, "enlargement", "native_base", repeats),
+            ("features-native", original, "features", "native_base", 1),
         ]
     save()
     try:
@@ -267,7 +271,28 @@ def measure(review, profiles, output, camera, repeats=3):
                     + repr(legacy),
                 )
                 print("Measuring:", label, flush=True)
-                result = capture(camera, script, run_id, 1800, console)
+
+                def retain_progress(partial, label=label, mode=mode):
+                    report["cases"][label] = {**partial, "requested_binding_mode": mode}
+                    save()
+
+                try:
+                    result = capture(
+                        camera,
+                        script,
+                        run_id,
+                        1800,
+                        console,
+                        on_progress=retain_progress,
+                    )
+                except ProbeInterruptedError as error:
+                    report["cases"][label] = {
+                        "component": name,
+                        **error.report,
+                        "requested_binding_mode": mode,
+                    }
+                    save()
+                    raise
                 result["requested_binding_mode"] = mode
                 entry = manifest["components"][name]
                 if "witnesses" in entry and "output_samples_int8" in result:
@@ -310,7 +335,7 @@ def main():
     p.add_argument("--output", type=Path)
     p.add_argument("--root", type=Path)
     p.add_argument("--port")
-    p.add_argument("--repeats", type=int, default=3)
+    p.add_argument("--repeats", type=int, default=1)
     a = p.parse_args()
     if a.action == "prepare":
         if not a.output:

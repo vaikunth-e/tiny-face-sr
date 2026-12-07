@@ -197,11 +197,14 @@ def test_measure_runs_original_probes_and_retains_optional_limits(
             )
             self.parts = iter(log[i : i + 39] for i in range(0, len(log), 39))
 
-    result = measure(reviewed, None, tmp_path / "result", Camera(), repeats=1)
+    result = measure(reviewed, None, tmp_path / "result", Camera())
     assert result["status"] == "diagnostics_complete_with_limits"
     assert result["required_failures"] == []
     assert result["cases"]["enlargement-wrapped"]["status"] == "complete"
     assert result["cases"]["features-native"]["error_type"] == "NotImplementedError"
+    assert result["requested_repeats_per_loaded_model"] == 1
+    assert result["cases"]["enlargement-wrapped"]["successful_predictions"] == 1
+    assert result["repeated_prediction_stability_verified"] is False
 
 
 def test_profile_comparison_never_overwrites_a_loaded_model(tmp_path, monkeypatch):
@@ -226,3 +229,110 @@ def test_profile_comparison_never_overwrites_a_loaded_model(tmp_path, monkeypatc
     monkeypatch.setitem(globals(), "interpreter", keep_mapped)
     test_output_channel_profiles_preserve_all_inputs_and_selected_outputs(tmp_path)
     assert len(loaded) == len(handles) == 11
+
+
+def test_measure_saves_completed_calls_before_reboot_and_sends_no_more_probes(
+    reviewed, tmp_path
+):
+    import ast
+    import json
+    from zipfile import ZipFile
+
+    import pytest
+    from tinysr.evaluation.execution_review import measure
+    from tinysr.evaluation.split_camera import ProbeInterruptedError
+
+    output = tmp_path / "result"
+
+    class Camera:
+        executions = 0
+
+        def version(self):
+            return "4.5.9"
+
+        def stop(self):
+            self.parts = iter(())
+
+        def execute(self, script):
+            self.executions += 1
+            settings = ast.literal_eval(
+                script.split("settings = ", 1)[1].split("\n", 1)[0]
+            )
+            partial = {
+                "run_id": settings["run_id"],
+                "status": "running",
+                "successful_predictions": 2,
+                "predict_with_input_fill_ms": [7863, 7864],
+            }
+            self.parts = iter(
+                [
+                    "TINYSR_SPLIT_PARTIAL|" + json.dumps(partial) + "\n",
+                    "MPY: soft reboot\n",
+                ]
+            )
+
+        def text(self):
+            part = next(self.parts, "")
+            if part.startswith("MPY:"):
+                # the callback must have saved both timings before the reset arrives
+                saved = json.loads((output / "report.json").read_text())
+                assert (
+                    saved["cases"]["enlargement-wrapped"]["successful_predictions"] == 2
+                )
+            return part
+
+    camera = Camera()
+    with pytest.raises(ProbeInterruptedError):
+        measure(reviewed, None, output, camera, repeats=3)
+    assert camera.executions == 1
+    with ZipFile(output / "metrics_only.zip") as archive:
+        assert archive.namelist() == ["report.json"]
+        report = json.loads(archive.read("report.json"))
+    case = report["cases"]["enlargement-wrapped"]
+    assert report["status"] == "interrupted"
+    assert case["status"] == "failed" and case["error_type"] == "CameraReboot"
+    assert case["predict_with_input_fill_ms"] == [7863, 7864]
+    assert str(tmp_path) not in json.dumps(report)
+
+
+def test_supported_profiles_run_before_experimental_native_interface(
+    reviewed, tmp_path, monkeypatch
+):
+    import ast
+
+    from tinysr.evaluation import execution_review as study
+    from tinysr.evaluation.split_camera import verified_review
+
+    original = verified_review(reviewed)
+    profiles = {
+        "source_sha256": original["source_sha256"],
+        "components": {"conv1-s8-out16": original["components"]["enlargement"]},
+    }
+    monkeypatch.setattr(study, "read_profiles", lambda path: profiles)
+    calls = []
+
+    def capture(camera, script, run_id, timeout, console, on_progress=None):
+        settings = ast.literal_eval(script.split("settings = ", 1)[1].split("\n", 1)[0])
+        calls.append(
+            (settings["component"], settings["binding_mode"], settings["repeats"])
+        )
+        return {"status": "complete"}
+
+    class Camera:
+        def version(self):
+            return "4.5.9"
+
+        def stop(self):
+            pass
+
+        def text(self):
+            return ""
+
+    monkeypatch.setattr(study, "capture", capture)
+    study.measure(reviewed, "profiles", tmp_path / "result", Camera())
+    assert calls == [
+        ("enlargement", "wrapped", 1),
+        ("conv1-s8-out16", "wrapped", 1),
+        ("enlargement", "native_base", 1),
+        ("features", "native_base", 1),
+    ]

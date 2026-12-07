@@ -12,10 +12,14 @@ The probes retain their original operator versions and write deterministic synth
 
 `measure --review REVIEW --profiles PROFILES --output OUTPUT` performs these experiments:
 
-1. Three ordinary enlargement calls using the installed 20-pixel component
-2. On legacy firmware, a guarded attempt to call the model's native parent interface directly, for enlargement and one feature call
-3. On newer firmware, the ordinary feature call with its raw callback
-4. Three calls to each isolated convolution probe
+1. One ordinary enlargement call using the installed 20-pixel component
+2. On newer firmware, the ordinary feature call with its raw callback
+3. One call to each isolated convolution probe
+4. On legacy firmware, guarded native-parent attempts after the supported profiles finish
+
+Each probe loads its own model. The first pass uses one prediction per loaded model because repeated enlargement predictions rebooted the physical camera during the third call in two attempts. The cause is unresolved. A successful single-call pass does not establish that repeated inference is stable or that the full photo pipeline works. `--repeats 3` remains available for a later stability investigation; it should not be the first timing pass.
+
+The probe sends a partial report after every successful prediction. The host immediately saves those timings in its results folder, then replaces the partial entry with the final report if it arrives. A soft reboot before the final report now stops measurement promptly and records failure together with any completed calls. It sends no further probes after that reboot. Earlier successful calls are retained as individual measurements; an incomplete case never becomes a successful benchmark. Reconnect the camera before another attempt.
 
 The legacy native-parent interface is undocumented and experimental. If the firmware does not expose it, the result records that limitation and continues other tests. An unavailable interface is not proof that native integer execution is impossible. No memory addresses or arbitrary raw-memory access are used. If the parent also converts outputs, this experiment does not remove that conversion.
 

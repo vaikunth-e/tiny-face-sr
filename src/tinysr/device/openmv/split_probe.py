@@ -19,6 +19,7 @@ def memory(stage):
 report = {"run_id": settings["run_id"], "component": settings["component"],
           "status": "failed", "stage": "start", "stages": [],
           "predict_with_input_fill_ms": [], "input_fill_ms": [],
+          "predict_excluding_input_fill_ms": [],
           "output_ready_excluding_input_fill_ms": [],
           "full_pipeline_measured": False, "image_quality_measured": False}
 model = None
@@ -136,14 +137,17 @@ try:
         elapsed = time.ticks_diff(time.ticks_ms(), started)
         report["predict_with_input_fill_ms"].append(elapsed)
         report["input_fill_ms"].append(fill.elapsed)
+        report["predict_excluding_input_fill_ms"].append(max(0, elapsed - fill.elapsed))
         report["output_ready_excluding_input_fill_ms"].append(max(0, report["call_to_output_ms"] - fill.elapsed))
         report["stages"].append(memory("after_prediction"))
         print("TINYSR_SPLIT_STAGE|prediction_ms " + str(elapsed))
-    report["predict_excluding_input_fill_ms"] = [
-        max(0, report["predict_with_input_fill_ms"][i] - report["input_fill_ms"][i])
-        for i in range(len(report["input_fill_ms"]))]
+        # publish each successful call before another prediction can lose the program state
+        report["successful_predictions"] = len(report["input_fill_ms"])
+        report["status"], report["stage"] = "running", "after_prediction"
+        print("TINYSR_SPLIT_PARTIAL|" + ujson.dumps(report))
     report["status"], report["stage"] = "complete", "finished"
 except Exception as error:
+    report["status"] = "failed"
     report["error_type"] = type(error).__name__
     report["stages"].append(memory("after_failure"))
     print("TINYSR_SPLIT_ERROR|" + repr(error))

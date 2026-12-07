@@ -133,11 +133,22 @@ def probe_script(manifest, name, run_id, repeats, legacy_load_to_fb=True):
     return source.replace("__SETTINGS__", repr(settings))
 
 
-def capture(camera, script, run_id, timeout, console):
-    """Read fragmented console output and keep a slow physical prediction visible"""
+class ProbeInterruptedError(RuntimeError):
+    """Retain the latest completed predictions when a temporary probe reboots"""
+
+    def __init__(self, partial=None):
+        super().__init__("Camera rebooted before its final report; reconnect before retrying")
+        self.report = dict(partial or {})
+        self.report["status"] = "failed"
+        self.report["error_type"] = "CameraReboot"
+        self.report["final_report_received"] = False
+
+
+def capture(camera, script, run_id, timeout, console, on_progress=None):
+    """Keep completed timings and stop promptly if the camera reboots without a report"""
     camera.execute(script)
     pending = ""
-    recent, handled_error = "", False
+    recent, handled_error, partial = "", False, None
     started = last_notice = time.monotonic()
     while time.monotonic() - started < timeout:
         part = camera.text()
@@ -148,15 +159,22 @@ def capture(camera, script, run_id, timeout, console):
             pending += part
             recent = (recent + part)[-512:]
             handled_error = handled_error or "TINYSR_SPLIT_ERROR|" in recent
-            if "Traceback (most recent call last)" in recent and not handled_error:
-                raise RuntimeError("Camera program failed before its report; see console_local.txt")
             while "\n" in pending:
                 line, pending = pending.split("\n", 1)
-                if line.startswith("TINYSR_SPLIT_REPORT|"):
+                if line.startswith(("TINYSR_SPLIT_PARTIAL|", "TINYSR_SPLIT_REPORT|")):
                     result = json.loads(line.split("|", 1)[1])
                     if result.get("run_id") == run_id:
                         result.pop("run_id")
-                        return result
+                        if line.startswith("TINYSR_SPLIT_REPORT|"):
+                            return result
+                        partial = result
+                        if on_progress is not None:
+                            on_progress(result)
+            # consume a valid final report before considering any following reboot text
+            if "MPY: soft reboot" in recent:
+                raise ProbeInterruptedError(partial)
+            if "Traceback (most recent call last)" in recent and not handled_error:
+                raise RuntimeError("Camera program failed before its report; see console_local.txt")
         else:
             time.sleep(0.05)
         if time.monotonic() - last_notice >= 15:
@@ -195,7 +213,12 @@ def measure(review, output, camera, timeout=1800, repeats=1):
                 run_id = secrets.token_hex(8)
                 print("Measuring camera component:", name, flush=True)
                 script = probe_script(manifest, name, run_id, repeats, legacy_load_to_fb)
-                result = capture(camera, script, run_id, timeout, console)
+                try:
+                    result = capture(camera, script, run_id, timeout, console)
+                except ProbeInterruptedError as error:
+                    report["components"][name] = {"component": name, **error.report}
+                    save()
+                    raise
                 if result.get("component") != name:
                     raise ValueError("Camera report belongs to a different component")
                 report["components"][name] = result

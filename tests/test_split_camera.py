@@ -137,7 +137,8 @@ def test_changed_or_incomplete_review_is_rejected(reviewed, change):
         camera_check.verified_review(reviewed)
 
 
-def simulate_probe(monkeypatch, script, entry, path, itemsize=1, fail=False, legacy=True, native=False):
+def simulate_probe(monkeypatch, script, entry, path, itemsize=1, fail=False, legacy=True, native=False,
+                   fail_on_call=None):
     import binascii
     import os
 
@@ -162,7 +163,7 @@ def simulate_probe(monkeypatch, script, entry, path, itemsize=1, fail=False, leg
             inputs[0](data, self.input_shape[0], "b")
             assert data[:4] == bytes((37,50,63,76))
             calls.append(1)
-            if fail:
+            if fail or len(calls) == fail_on_call:
                 raise MemoryError("simulated firmware allocation failure")
             output = np.zeros(self.output_shape[0], dtype=np.int8 if itemsize == 1 else np.float32)
             return [output]
@@ -227,6 +228,89 @@ def test_capture_handles_fragmented_reports_without_accepting_another_run_id():
 
     report = camera_check.capture(Camera(),"temporary script","new",1,io.StringIO())
     assert report == {"status": "complete"}
+
+
+def test_reboot_retains_only_matching_completed_predictions():
+    partial = {"run_id": "new", "status": "running", "component": "enlargement",
+               "predict_with_input_fill_ms": [7863, 7864], "successful_predictions": 2}
+    log = ('TINYSR_SPLIT_PARTIAL|{"run_id":"old","status":"running"}\n'
+           + "TINYSR_SPLIT_PARTIAL|" + json.dumps(partial) + "\n"
+           + "MPY: soft reboot\nOpenMV\n")
+
+    class Camera:
+        def execute(self, script):
+            self.parts = iter(log[i:i+7] for i in range(0, len(log), 7))
+
+        def text(self):
+            # reading beyond the reboot would reproduce the old unnecessary wait
+            return next(self.parts)
+
+    progress = []
+    with pytest.raises(camera_check.ProbeInterruptedError) as failure:
+        camera_check.capture(Camera(), "script", "new", 1, io.StringIO(), progress.append)
+    assert len(progress) == 1 and "run_id" not in progress[0]
+    assert failure.value.report["predict_with_input_fill_ms"] == [7863, 7864]
+    assert failure.value.report["status"] == "failed"
+    assert failure.value.report["error_type"] == "CameraReboot"
+    assert failure.value.report["final_report_received"] is False
+
+
+def test_final_report_before_reboot_is_accepted_even_in_one_console_fragment():
+    class Camera:
+        def execute(self, script):
+            pass
+
+        def text(self):
+            return ('TINYSR_SPLIT_REPORT|{"run_id":"new","status":"complete"}\n'
+                    'MPY: soft reboot\n')
+
+    assert camera_check.capture(Camera(), "script", "new", 1, io.StringIO()) == {
+        "status": "complete"}
+
+
+def test_reboot_without_partial_report_fails_promptly():
+    class Camera:
+        def execute(self, script):
+            self.parts = iter(["MPY: soft ", "reboot\n"])
+
+        def text(self):
+            return next(self.parts)
+
+    with pytest.raises(camera_check.ProbeInterruptedError) as failure:
+        camera_check.capture(Camera(), "script", "new", 1, io.StringIO())
+    assert failure.value.report["error_type"] == "CameraReboot"
+    assert "successful_predictions" not in failure.value.report
+
+
+def test_probe_publishes_each_success_before_next_prediction(reviewed, monkeypatch):
+    manifest = camera_check.verified_review(reviewed)
+    path = reviewed / "components/enlargement.tflite"
+    script = camera_check.probe_script(manifest, "enlargement", "repeat-test", 3)
+    script = script.replace(repr("/" + camera_check.relative_path(manifest, "enlargement")),
+                            repr(str(path)))
+    report, log, calls = simulate_probe(monkeypatch, script,
+                                      manifest["components"]["enlargement"], str(path))
+    partial = [json.loads(line.split("|", 1)[1]) for line in log.splitlines()
+               if line.startswith("TINYSR_SPLIT_PARTIAL|")]
+    assert report["status"] == "complete" and len(calls) == 3
+    assert [p["successful_predictions"] for p in partial] == [1, 2, 3]
+    assert [len(p["predict_excluding_input_fill_ms"]) for p in partial] == [1, 2, 3]
+    assert log.index("TINYSR_SPLIT_PARTIAL|") < log.index("predicting enlargement 2")
+
+
+def test_failed_later_prediction_is_not_reported_as_running(reviewed, monkeypatch):
+    manifest = camera_check.verified_review(reviewed)
+    path = reviewed / "components/enlargement.tflite"
+    script = camera_check.probe_script(manifest, "enlargement", "repeat-test", 3)
+    script = script.replace(repr("/" + camera_check.relative_path(manifest, "enlargement")),
+                            repr(str(path)))
+    report, _, calls = simulate_probe(monkeypatch, script,
+                                     manifest["components"]["enlargement"], str(path),
+                                     fail_on_call=3)
+    assert len(calls) == 3 and report["status"] == "failed"
+    assert report["successful_predictions"] == 2
+    assert len(report["predict_excluding_input_fill_ms"]) == 2
+    assert report["error_type"] == "MemoryError"
 
 
 def test_unhandled_camera_traceback_is_reported_without_waiting_for_timeout():
