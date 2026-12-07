@@ -44,24 +44,33 @@ def test_legacy_firmware_is_refused_before_execution(reviewed, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "check,float_output,photo,mount,failure,load_only",
+    "check,float_output,photo,mount,failure,load_only,quiet,feature_only",
     [
-        (True, False, None, "/flash", None, False),
-        (False, False, None, "/flash", None, False),
-        (True, True, None, "/flash", None, False),
-        (False, False, "saved.bmp", "/flash", None, False),
-        (False, False, "saved.bmp", "/sdcard", None, False),
-        (False, False, "saved.bmp", "", None, False),
-        (False, False, "missing.bmp", "/flash", "photo", False),
-        (False, False, "saved.bmp", "/flash", "model", False),
-        (False, False, "saved.bmp", "/flash", None, True),
-        (False, False, None, "/flash", None, True),
+        (True, False, None, "/flash", None, False, False, False),
+        (False, False, None, "/flash", None, False, False, False),
+        (True, True, None, "/flash", None, False, False, False),
+        (False, False, "saved.bmp", "/flash", None, False, False, False),
+        (False, False, "saved.bmp", "/sdcard", None, False, False, False),
+        (False, False, "saved.bmp", "", None, False, False, False),
+        (False, False, "missing.bmp", "/flash", "photo", False, False, False),
+        (False, False, "saved.bmp", "/flash", "model", False, False, False),
+        (False, False, "saved.bmp", "/flash", None, True, False, False),
+        (False, False, None, "/flash", None, True, False, False),
+        (False, False, "saved.bmp", "/flash", None, False, True, True),
+        (False, False, "saved.bmp", "/flash", None, False, True, False),
+        (False, False, "saved.bmp", "/flash", "invoke", False, True, True),
+        (False, False, "saved.bmp", "/flash", "copy", False, True, True),
+        (False, True, "saved.bmp", "/flash", None, False, True, True),
+        (False, False, "saved.bmp", "/flash", "events", False, True, True),
     ],
 )
 def test_device_retains_integer_cache_unloads_features_and_composes_on_camera(
-    reviewed, monkeypatch, check, float_output, photo, mount, failure, load_only
+    reviewed, tmp_path, monkeypatch, check, float_output, photo, mount, failure, load_only, quiet, feature_only
 ):
-    settings = host.settings_for(reviewed, check, photo, (0, 0, 128), load_only=load_only)
+    settings = host.settings_for(reviewed, check, photo, (0, 0, 128),
+                                 load_only=load_only, feature_only=feature_only)
+    if quiet:
+        settings["job_channel"] = "srtest"
     settings["tiles"] = settings["tiles"][:1]
     script = host.script_for(settings)
     original_open = open
@@ -73,6 +82,9 @@ def test_device_retains_integer_cache_unloads_features_and_composes_on_camera(
     writes, tile_inputs, photo_paths = [], [], []
 
     def camera_open(path, mode="r", *args, **kwargs):
+        if str(path).endswith(".jsonl"):
+            assert quiet and mode in ("w", "a")
+            return original_open(tmp_path / "journal.jsonl", mode, *args, **kwargs)
         assert mode == "rb"
         return original_open(mapping[str(path)], mode, *args, **kwargs)
 
@@ -113,6 +125,8 @@ def test_device_retains_integer_cache_unloads_features_and_composes_on_camera(
             assert not load_only, "Load-only mode must never invoke the network"
             data = bytearray(int(np.prod(self.input_shape[0])))
             inputs[0](data, self.input_shape[0], "b")
+            if failure == "invoke":
+                raise RuntimeError("simulated native runtime failure")
             if self.name == "features":
                 if not check:
                     e = settings["components"]["features"]["input"]
@@ -175,11 +189,20 @@ def test_device_retains_integer_cache_unloads_features_and_composes_on_camera(
     monkeypatch.setitem(sys.modules, "micropython", types.SimpleNamespace(mem_info=lambda: print("GC: max free sz: 500624")))
 
     def stat(path):
+        if quiet and path.endswith(".jsonl"):
+            raise OSError(2, "ENOENT")
         if path != mount + "/TinyFaceSR/config.json":
             raise OSError(19, "ENODEV")
         return ()
 
     monkeypatch.setitem(sys.modules, "os", types.SimpleNamespace(stat=stat))
+    events = []
+    def send_event(number, **_):
+        if failure == "events" and number >= 5:
+            raise RuntimeError("simulated lost USB notification")
+        events.append(number)
+    monkeypatch.setitem(sys.modules, "protocol", types.SimpleNamespace(
+        register=lambda **kw: types.SimpleNamespace(send_event=send_event)))
     monkeypatch.setitem(
         sys.modules, "image", types.SimpleNamespace(Image=Image, RGB565=2, BICUBIC=1)
     )
@@ -202,14 +225,30 @@ def test_device_retains_integer_cache_unloads_features_and_composes_on_camera(
     monkeypatch.setattr(time, "ticks_diff", lambda a, b: a - b, raising=False)
 
     def stop(milliseconds):
+        if quiet:
+            if milliseconds == 20:
+                namespace["job"].write(0, b"start")
+                return
+            if milliseconds == 100:
+                return
         raise KeyboardInterrupt
 
     monkeypatch.setattr(time, "sleep_ms", stop, raising=False)
     namespace = {}
+    if failure == "copy":
+        def fail_copy(value):
+            assert isinstance(value, memoryview)
+            raise MemoryError("simulated owned-copy allocation failure")
+        namespace["bytearray"] = fail_copy
     with redirect_stdout(io.StringIO()), pytest.raises(KeyboardInterrupt):
         exec(compile(script, "<camera-demo>", "exec"), namespace)  # noqa: S102 -- execute the temporary device program in a simulated environment
     report = namespace["report"]
-    if failure == "model":
+    if failure in ("invoke", "copy"):
+        assert report["status"] == "failed"
+        assert report["stage"] == ("input_filled" if failure == "invoke" else "copy_features")
+        assert report["error_type"] == ("RuntimeError" if failure == "invoke" else "MemoryError")
+        assert not tile_inputs and not alive
+    elif failure == "model":
         assert report["status"] == "failed" and report["stage"] == "load_features"
         assert report["error_type"] == "ValueError"
         assert report["memory_stages"][0]["stage"] == "before_features_load"
@@ -226,6 +265,12 @@ def test_device_retains_integer_cache_unloads_features_and_composes_on_camera(
     elif float_output:
         assert report["status"] == "failed" and report["error_type"] == "ValueError"
         assert not tile_inputs
+    elif feature_only:
+        assert report["status"] == "complete" and report["stage"] == "feature_check"
+        assert report["inference_completed"] is True
+        assert report["feature_copy_survived_unload"] is True
+        assert report["retained_feature_bytes"] == 1048576
+        assert not tile_inputs and not writes and namespace["cache"] is None
     else:
         assert (
             report["status"] == "complete"
@@ -249,6 +294,20 @@ def test_device_retains_integer_cache_unloads_features_and_composes_on_camera(
         else:
             assert not writes
     assert photo_paths == ([mount + "/TinyFaceSR/photos/" + photo] if photo else [])
+    if quiet:
+        from tinysr.device.openmv.job_observer import TERMINAL_EVENT
+
+        rows = [json.loads(line) for line in (tmp_path / "journal.jsonl").read_text().splitlines()]
+        assert rows[-1]["report"]["status"] == report["status"]
+        if failure == "events":
+            assert TERMINAL_EVENT not in events and report["event_delivery_errors"] > 0
+        else:
+            assert events[-1] == TERMINAL_EVENT
+        assert "digest" not in json.dumps(rows)
+        if report["status"] == "complete":
+            stages = [row.get("stage") for row in rows]
+            assert stages.index("input_filled") < stages.index("inference_returned")
+            assert stages.index("features_copied") < stages.index("features_unloaded")
 
 
 def test_host_saves_received_result_only_on_pc(reviewed, tmp_path, monkeypatch):

@@ -17,17 +17,37 @@ report = {"run_id": settings["run_id"], "status": "failed", "stage": "start",
 model = None
 cache = None
 source = full = None
+job = None
+input_started = input_finished = 0
+owned_digest = None
 
 
 class LoadCheckDone(Exception):
     pass
 
 
+class FeatureCheckDone(Exception):
+    pass
+
+
+def phase(stage):
+    report["stage"] = stage
+    if job is not None:
+        job.record(stage)
+
+
+def notice(message):
+    # the quiet session receives camera events instead of querying console text
+    if not settings.get("job_channel"):
+        print("TINYSR_SPLIT_STAGE|" + message)
+
+
 def heap_layout(label):
     # use the same instrumentation during the load check and full viewer execution
-    print("TINYSR_HEAP_BEGIN|" + label)
-    micropython.mem_info()
-    print("TINYSR_HEAP_END|" + label)
+    if not settings.get("job_channel"):
+        print("TINYSR_HEAP_BEGIN|" + label)
+        micropython.mem_info()
+        print("TINYSR_HEAP_END|" + label)
 
 
 def memory(stage):
@@ -88,21 +108,37 @@ def load(name):
 
 
 def retain(current, inputs, outputs):
-    global cache
+    global cache, owned_digest
+    report["input_ready_to_callback_ms"] = time.ticks_diff(time.ticks_ms(), input_finished)
+    report["inference_completed"] = True
+    if job is not None:
+        phase("inference_returned")
     value = outputs[0]
     if value.itemsize != 1 or str(value.dtype) not in ("98", "b", "int8"):
         raise ValueError("Raw INT8 output is required")
     report["stage"] = "retain_features"
     gc.collect()
     memory("before_feature_copy")
+    if job is not None:
+        phase("copy_features")
+    begin = time.ticks_ms()
     # allocate the owned copy only when features exist, after arena planning has finished
     cache = bytearray(memoryview(value))
     if len(cache) != 128 * 128 * 64:
         raise ValueError("Unexpected feature byte count")
+    report["feature_copy_ms"] = time.ticks_diff(time.ticks_ms(), begin)
+    if job is not None:
+        # retain only the comparison result, never an image-derived digest in reports
+        owned_digest = hashlib.sha256(cache).digest()
+        phase("features_copied")
     memory("after_feature_copy")
 
 
 def fill_rgb(destination, shape, dtype):
+    global input_started, input_finished
+    input_started = time.ticks_ms()
+    if job is not None:
+        phase("fill_input")
     if source is None:
         for i in range(len(destination)):
             destination[i] = (i * 13 + 37) % 256
@@ -116,6 +152,10 @@ def fill_rgb(destination, shape, dtype):
                 for c in range(3):
                     value = max(-128, min(127, int(round(rgb[c] / 255.0 / scale + zero))))
                     destination[(y * 128 + x) * 3 + c] = value & 255
+    input_finished = time.ticks_ms()
+    report["input_fill_ms"] = time.ticks_diff(input_finished, input_started)
+    if job is not None:
+        phase("input_filled")
 
 
 def fill_tile(destination, shape, dtype):
@@ -147,6 +187,9 @@ def compose(current, inputs, outputs):
 try:
     report["stage"] = "locate_app"
     root = app_root()
+    if settings.get("job_channel"):
+        job = JobObserver(settings, root)
+        job.wait_start()
     try:
         import vfs
         # query operations are read-only; retain the actual API error if it differs
@@ -162,7 +205,7 @@ try:
     if not settings["check"]:
         if settings["photo"]:
             report["stage"] = "load_photo"
-            print("TINYSR_SPLIT_STAGE|opening saved camera photo")
+            notice("opening saved camera photo")
             photo = root + "/photos/" + settings["photo"].rsplit("/", 1)[1]
             frame = image.Image(photo)
             if frame.format() != image.RGB565:
@@ -184,13 +227,15 @@ try:
                             y_scale=128 / side, hint=image.BICUBIC)
         frame = None
         gc.collect()
-    report["stage"] = "load_features"
-    print("TINYSR_SPLIT_STAGE|loading INT8 feature model")
+    phase("load_features")
+    notice("loading INT8 feature model")
     model = load("features")
+    if job is not None:
+        phase("features_loaded")
     if settings["load_only"]:
         raise LoadCheckDone
     report["stage"] = "predict_features"
-    print("TINYSR_SPLIT_STAGE|extracting INT8 features")
+    notice("extracting INT8 features")
     begin = time.ticks_ms()
     model.predict([fill_rgb], callback=retain)
     report["feature_ms"] = time.ticks_diff(time.ticks_ms(), begin)
@@ -199,34 +244,47 @@ try:
     report["retained_feature_bytes"] = len(cache)
     report["heap_after_feature_unload"] = gc.mem_free()
     memory("after_feature_unload")
+    if job is not None:
+        report["feature_copy_survived_unload"] = hashlib.sha256(cache).digest() == owned_digest
+        if not report["feature_copy_survived_unload"]:
+            raise ValueError("Owned features changed after releasing their interpreter")
+        owned_digest = None
+        phase("features_unloaded")
+    if settings.get("feature_only"):
+        raise FeatureCheckDone
     # allocate the final image after releasing the larger feature interpreter
-    report["stage"] = "allocate_output"
+    phase("allocate_output")
     full = image.Image(1024, 1024, image.RGB565, copy_to_fb=True)
     if source is not None:
         full.draw_image(source, 0, 0, x_scale=8, y_scale=8, hint=image.BICUBIC)
     source = None
     gc.collect()
-    report["stage"] = "load_enlargement"
+    phase("load_enlargement")
     model = load("enlargement")
     report["heap_with_cache_and_enlargement"] = gc.mem_free()
     begin = time.ticks_ms()
     tasks = settings["tiles"][:1] if settings["check"] else settings["tiles"]
-    report["stage"] = "enlargement"
+    phase("enlargement")
     for number, tile in enumerate(tasks):
         y0, y1, top, x0, x1, left = tile
         model.predict([fill_tile], callback=compose)
-        print("TINYSR_SPLIT_STAGE|tile " + str(number + 1) + "/" + str(len(tasks)))
+        if job is not None and (number == 0 or (number + 1) % 8 == 0):
+            job.record("enlargement", tile=number + 1)
+        notice("tile " + str(number + 1) + "/" + str(len(tasks)))
     report["enlargement_and_composition_ms"] = time.ticks_diff(time.ticks_ms(), begin)
     report["tiles_completed"] = len(tasks)
     model = cache = None
     gc.collect()
     if not settings["check"]:
-        report["stage"] = "transfer"
+        phase("transfer")
         full.flush()
     report["status"] = "complete"
 except LoadCheckDone:
     report["status"] = "complete"
     report["stage"] = "feature_load_only"
+except FeatureCheckDone:
+    report["status"] = "complete"
+    report["stage"] = "feature_check"
 except Exception as error:
     report["error_type"] = type(error).__name__
     if error.args and type(error.args[0]) is int:
@@ -239,7 +297,13 @@ finally:
     model = cache = None
     gc.collect()
     memory("after_cleanup")
-print("TINYSR_SPLIT_REPORT|" + json.dumps(report))
+if job is not None:
+    job.finish(report)
+else:
+    print("TINYSR_SPLIT_REPORT|" + json.dumps(report))
 # retain the framebuffer until the host has downloaded it and stops this script
 while True:
-    time.sleep_ms(100)
+    if job is not None:
+        job.idle()
+    else:
+        time.sleep_ms(100)

@@ -12,7 +12,7 @@ from tinysr.evaluation.split_camera import capture, relative_path, verified_revi
 from tinysr.models.face_split import regions
 
 
-def settings_for(review, check, photo, roi, *, load_only=False):
+def settings_for(review, check, photo, roi, *, load_only=False, feature_only=False):
     manifest = verified_review(review)
     components = {
         name: {**entry, "path": "/" + relative_path(manifest, name)}
@@ -28,6 +28,7 @@ def settings_for(review, check, photo, roi, *, load_only=False):
         "run_id": secrets.token_hex(8),
         "check": check,
         "load_only": bool(load_only),
+        "feature_only": bool(feature_only),
         "photo": "/TinyFaceSR/photos/" + photo if photo else None,
         "roi": list(roi),
         "components": components,
@@ -42,6 +43,9 @@ def settings_for(review, check, photo, roi, *, load_only=False):
 def script_for(settings):
     """Use one device program for load-only checks and complete camera jobs"""
     source = files("tinysr.device.openmv").joinpath("tiled_demo.py").read_text()
+    if settings.get("job_channel"):
+        observer = files("tinysr.device.openmv").joinpath("job_observer.py").read_text()
+        source = observer + "\n" + source
     return source.replace("__SETTINGS__", repr(settings))
 
 
