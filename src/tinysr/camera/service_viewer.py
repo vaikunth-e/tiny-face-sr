@@ -59,7 +59,18 @@ class CameraWorker:
                                         ("progress", text, None)
                                     ),
                                 )
-                            finally:
+                            except Exception as job_error:
+                                if not self.stop.is_set():
+                                    try:
+                                        client = connections.enter_context(
+                                            CameraClient(port, timeout=600)
+                                        )
+                                    except Exception as connection_error:
+                                        raise RuntimeError(
+                                            f"{job_error}. Resident connection also failed: {connection_error}"
+                                        ) from job_error
+                                raise
+                            else:
                                 if not self.stop.is_set():
                                     client = connections.enter_context(
                                         CameraClient(port, timeout=600)

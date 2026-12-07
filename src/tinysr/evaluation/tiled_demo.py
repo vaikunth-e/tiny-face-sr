@@ -50,12 +50,13 @@ def run(camera, review, output, check=True, photo=None, roi=(96, 56, 128)):
     write_json(output / "status.json", {"status": "running", "firmware": firmware})
     script = files("tinysr.device.openmv").joinpath("tiled_demo.py").read_text()
     script = script.replace("__SETTINGS__", repr(settings))
-    camera.stop()
-    for _ in range(64):
-        if not camera.text():
-            break
-    camera.enable_fb()
+    primary_error = None
     try:
+        camera.stop()
+        for _ in range(64):
+            if not camera.text():
+                break
+        camera.enable_fb()
         with (output / "console_local.txt").open("w", encoding="utf-8") as console:
             result = capture(camera, script, settings["run_id"], 7200, console)
         write_json(output / "report.json", result)
@@ -63,20 +64,31 @@ def run(camera, review, output, check=True, photo=None, roi=(96, 56, 128)):
             archive.write(output / "report.json", "report.json")
         if result["status"] != "complete":
             raise RuntimeError("Camera execution failed; retain the report and console")
-        if not check:
+        if not check and hasattr(camera, "get_image"):
+            image = camera.get_image(expected=(1024, 1024), timeout=60)
+            image.save(output / "result.png")
+        elif not check:
             jpeg = camera.get_jpeg(expected=(1024, 1024), timeout=60)
             if jpeg is None:
                 raise RuntimeError("No final framebuffer was available")
             (output / "result.jpg").write_bytes(jpeg)
         write_json(output / "status.json", {"status": "complete", "firmware": firmware})
-    except BaseException:
+    except BaseException as error:
+        primary_error = error
         write_json(
             output / "status.json",
             {"status": "interrupted_or_failed", "firmware": firmware},
         )
         raise
     finally:
-        camera.stop()
+        try:
+            camera.stop()
+        except Exception as cleanup_error:
+            if primary_error is not None:
+                raise RuntimeError(
+                    f"{primary_error}. Camera stop also failed: {cleanup_error}"
+                ) from primary_error
+            raise
     return result
 
 
@@ -91,7 +103,7 @@ def main():
     )
     parser.add_argument("--port")
     args = parser.parse_args()
-    from tinysr.camera.usbdbg import OpenMV
+    from tinysr.camera.protocol_camera import ProtocolCamera
     from tinysr.camera.viewer import discover_ports
 
     port = args.port
@@ -102,7 +114,7 @@ def main():
         port = next(iter(candidates))
     print("Close the viewer and IDE; the camera performs all image calculations")
     try:
-        with OpenMV(port) as camera:
+        with ProtocolCamera(port) as camera:
             run(
                 camera,
                 args.review,

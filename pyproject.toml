@@ -10,7 +10,7 @@ requires-python = ">=3.10"
 dependencies = ["numpy>=1.26,<3", "Pillow>=10,<13"]
 
 [project.optional-dependencies]
-camera = ["pyserial>=3.5,<4"]
+camera = ["pyserial>=3.5,<4", "openmv==1.0.9"]
 faces = ["opencv-python-headless>=4.10,<5"]
 metrics = ["scikit-image>=0.22,<1"]
 convert = ["tensorflow>=2.16,<3"]

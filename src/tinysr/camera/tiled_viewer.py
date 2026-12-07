@@ -22,9 +22,11 @@ def square_roi(rectangle, size):
 
 
 def computer_results():
-    """List only generated GAN JPEGs beneath the computer-results directory"""
+    """List only generated GAN images beneath the computer-results directory"""
     return sorted(
-        p.relative_to(RESULTS).as_posix() for p in RESULTS.glob("run_*/result.jpg")
+        p.relative_to(RESULTS).as_posix()
+        for p in RESULTS.glob("run_*/result.*")
+        if p.suffix in (".jpg", ".png")
     )
 
 
@@ -66,9 +68,9 @@ def run_job(port, photo, roi, stop, progress, *, factory=None, execute=None):
     """Perform SR on the camera, save the received JPEG locally and restore the app"""
     from tinysr.evaluation.tiled_demo import run, settings_for
 
-    from .usbdbg import OpenMV
+    from .protocol_camera import ProtocolCamera
 
-    factory, execute = factory or OpenMV, execute or run
+    factory, execute = factory or ProtocolCamera, execute or run
     # validate the local split before interrupting the resident application
     settings_for("work/split_int8_02", False, photo, roi)
     number = 1
@@ -93,6 +95,7 @@ def run_job(port, photo, roi, stop, progress, *, factory=None, execute=None):
                     progress(line.split("|", 1)[1])
             return part
 
+    primary_error = recovery_error = None
     try:
         with factory(port) as camera:
             execute(
@@ -104,10 +107,25 @@ def run_job(port, photo, roi, stop, progress, *, factory=None, execute=None):
                 roi=roi,
             )
     except Exception as error:
-        raise RuntimeError(f"{error}. Diagnostics: {output}") from error
+        primary_error = error
     finally:
         progress("Restarting camera application…")
-        restart_resident(port, factory)
-    with Image.open(output / "result.jpg") as image:
+        try:
+            restart_resident(port, factory)
+        except Exception as error:
+            recovery_error = error
+    if primary_error is not None:
+        message = f"GAN execution failed: {primary_error}. Diagnostics: {output}"
+        if recovery_error is not None:
+            message += f". Camera restart also failed: {recovery_error}"
+        raise RuntimeError(message) from primary_error
+    if recovery_error is not None:
+        raise RuntimeError(
+            f"Image saved in {output}, but camera restart failed: {recovery_error}"
+        ) from recovery_error
+    path = output / "result.png"
+    if not path.exists():
+        path = output / "result.jpg"
+    with Image.open(path) as image:
         result = image.convert("RGB")
-    return output.relative_to(RESULTS).as_posix() + "/result.jpg", result
+    return path.relative_to(RESULTS).as_posix(), result

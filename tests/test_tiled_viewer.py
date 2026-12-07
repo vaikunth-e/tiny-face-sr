@@ -181,3 +181,36 @@ def test_worker_releases_serial_for_gan_and_reopens_resident_afterward(monkeypat
         results.append(worker.results.get())
     assert [r[0] for r in results] == ["connected", "progress", "upscale_gan"]
     assert results[-1][1][1].size == (1024, 1024)
+
+
+def test_prediction_and_restart_failures_are_both_reported(tmp_path, monkeypatch):
+    from tinysr.evaluation import tiled_demo
+
+    monkeypatch.setattr(tiled_demo, "settings_for", lambda *a: {})
+    monkeypatch.setattr(bridge, "RESULTS", tmp_path)
+    calls = []
+    Device = fake_device(calls)
+    count = 0
+
+    def factory(port):
+        nonlocal count
+        count += 1
+        if count == 2:
+            raise OSError("restart unavailable")
+        return Device(port)
+
+    def execute(*a, **kw):
+        raise ValueError("original prediction failure")
+
+    with pytest.raises(RuntimeError) as failure:
+        bridge.run_job(
+            "fixture",
+            "source.bmp",
+            (0, 0, 128),
+            Event(),
+            lambda _: None,
+            factory=factory,
+            execute=execute,
+        )
+    assert "original prediction failure" in str(failure.value)
+    assert "restart unavailable" in str(failure.value)

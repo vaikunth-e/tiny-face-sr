@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from PIL import Image
 from test_split_camera import reviewed as reviewed  # noqa: PLC0414 -- shared pytest fixture
 from tinysr.evaluation import tiled_demo as host
 from tinysr.evaluation.split_camera import verified_review
@@ -213,3 +214,63 @@ def test_host_saves_received_result_only_on_pc(reviewed, tmp_path, monkeypatch):
     assert (output / "result.jpg").read_bytes() == b"test-transfer-bytes"
     assert json.loads((output / "status.json").read_text())["status"] == "complete"
     assert camera.stopped == 2
+
+
+def test_official_rgb_output_is_saved_as_png_without_jpeg_reencoding(
+    reviewed, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(host, "capture", lambda *a, **kw: {"status": "complete"})
+
+    class Camera:
+        def version(self):
+            return "5.0.1"
+
+        def stop(self):
+            pass
+
+        def text(self):
+            return ""
+
+        def enable_fb(self):
+            pass
+
+        def get_image(self, expected, timeout):
+            assert expected == (1024, 1024)
+            return Image.new("RGB", expected, (13, 27, 41))
+
+    output = tmp_path / "result"
+    host.run(Camera(), reviewed, output, check=False)
+    with Image.open(output / "result.png") as image:
+        assert image.getpixel((0, 0)) == (13, 27, 41)
+    assert not (output / "result.jpg").exists()
+
+
+def test_prediction_failure_is_not_hidden_by_stop_failure(
+    reviewed, tmp_path, monkeypatch
+):
+    def fail(*args, **kwargs):
+        raise ValueError("original prediction")
+
+    monkeypatch.setattr(host, "capture", fail)
+
+    class Camera:
+        calls = 0
+
+        def version(self):
+            return "5.0.1"
+
+        def stop(self):
+            self.calls += 1
+            if self.calls > 1:
+                raise OSError("cleanup timeout")
+
+        def text(self):
+            return ""
+
+        def enable_fb(self):
+            pass
+
+    with pytest.raises(RuntimeError) as failure:
+        host.run(Camera(), reviewed, tmp_path / "result")
+    assert "original prediction" in str(failure.value)
+    assert "cleanup timeout" in str(failure.value)
