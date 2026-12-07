@@ -1,13 +1,12 @@
 """Exercise shared camera acquisition, saved photos and preview accounting"""
 
-from io import BytesIO
 import struct
 import sys
+from io import BytesIO
 from types import ModuleType, SimpleNamespace
 
 import pytest
 from PIL import Image, ImageChops
-
 from tinysr.camera import capture, viewer
 from tinysr.camera.photos import upscale_photo
 from tinysr.camera.usbdbg import CMD, OpenMV
@@ -26,8 +25,8 @@ def test_benchmark_repeated_saves_preserve_previous_reports(tmp_path):
 
 
 def test_benchmark_concurrent_saves_do_not_replace_each_other(tmp_path):
-    from concurrent.futures import ThreadPoolExecutor
     import json
+    from concurrent.futures import ThreadPoolExecutor
 
     # two open viewers may complete their measurements at the same time
     path = tmp_path / "fps.json"
@@ -121,7 +120,7 @@ def test_stream_and_still_share_exact_jpeg(monkeypatch, tmp_path):
 
     monkeypatch.setattr(capture, "OpenMV", Camera)
     output = tmp_path / "photos/saved.jpg"
-    with capture.CameraStream("fake") as live:
+    with capture.CameraStream("fake", legacy=True) as live:
         frame = live.read()
         assert frame.number == 1
         assert frame.image().size == (320, 240)
@@ -129,8 +128,6 @@ def test_stream_and_still_share_exact_jpeg(monkeypatch, tmp_path):
         with pytest.raises(FileExistsError):
             frame.save(output)
     assert closed == [True] and output.read_bytes() == frame.jpeg
-    assert capture.capture("fake", tmp_path / "cli.jpg").read_bytes() == frame.jpeg
-    assert closed == [True, True]
 
 
 def test_failed_camera_start_closes_session(monkeypatch):
@@ -150,9 +147,67 @@ def test_failed_camera_start_closes_session(monkeypatch):
             raise OSError("camera unplugged")
 
     monkeypatch.setattr(capture, "OpenMV", Camera)
-    with pytest.raises(OSError, match="unplugged"), capture.CameraStream("fake"):
+    with pytest.raises(OSError, match="unplugged"), capture.CameraStream("fake", legacy=True):
         pytest.fail("camera failed to open")
     assert closed == [True]
+
+
+def test_desktop_stream_uses_official_client_and_keeps_rgb_pixels(monkeypatch, tmp_path):
+    from test_protocol_camera import SDK
+    from tinysr.camera.protocol_camera import ProtocolCamera
+
+    sessions = []
+    pixels = bytes((12, 34, 56)) * (320 * 240)
+
+    class PreviewSDK(SDK):
+        def __init__(self, port, **kwargs):
+            super().__init__(port, **kwargs)
+            sessions.append(self)
+            self.console = iter((None, "TINYSR_CAP", "TURE_READY\n"))
+            self.frames = iter((None, {"width": 320, "height": 240, "data": pixels}))
+
+        def read_stdout(self):
+            return next(self.console, None)
+
+    monkeypatch.setattr(capture, "ProtocolCamera", lambda port: ProtocolCamera(port, sdk_factory=PreviewSDK))
+
+    def legacy_forbidden(*_):
+        pytest.fail("desktop default must not send legacy USBDBG commands")
+
+    monkeypatch.setattr(capture, "OpenMV", legacy_forbidden)
+    with capture.CameraStream("fixture") as live:
+        frame = live.read()
+        assert frame.number == 1 and frame.jpeg is None
+        assert frame.image().tobytes() == pixels
+        # returned images are detached from the retained frame
+        frame.image().putpixel((0, 0), (0, 0, 0))
+        assert frame.image().tobytes() == pixels
+    assert sessions[0].calls == ["connect", ("stop", 30), ("streaming", True),
+                                  ("exec", capture.PREVIEW, 30), ("stop", 30), "disconnect"]
+    path = capture.capture("fixture", tmp_path / "still.jpg")
+    with Image.open(path) as saved:
+        assert saved.size == capture.QVGA and saved.format == "JPEG"
+    assert len(sessions) == 2 and sessions[1].calls[-1] == "disconnect"
+
+
+def test_desktop_protocol_start_failure_closes_the_port(monkeypatch):
+    from test_protocol_camera import SDK
+    from tinysr.camera.protocol_camera import ProtocolCamera
+
+    sessions = []
+
+    class Broken(SDK):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            sessions.append(self)
+
+        def exec(self, *_args, **_kwargs):
+            raise OSError("preview startup failed")
+
+    monkeypatch.setattr(capture, "ProtocolCamera", lambda port: ProtocolCamera(port, sdk_factory=Broken))
+    with pytest.raises(OSError, match="preview startup failed"), capture.CameraStream("fixture"):
+        pytest.fail("startup failure must not enter the preview loop")
+    assert sessions[0].calls[-1] == "disconnect"
 
 
 def test_framebuffer_rejects_wrong_image_dimensions(monkeypatch):
