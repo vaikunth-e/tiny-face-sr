@@ -1,6 +1,6 @@
 # TinySR
 
-TinySR captures OpenMV video and photographs, finds faces, and enlarges selected photo regions. It includes a small 4× CNN for camera integration and desktop 3×/8× CNNs for reconstruction and generative training. The larger desktop models are research candidates; they have not been deployed on the camera.
+TinySR captures OpenMV video and photographs, finds faces, and enlarges selected photo regions. It includes a small 4× CNN for camera integration and desktop 3×/8× CNNs for reconstruction and generative training.
 
 ## Install
 
