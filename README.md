@@ -1,42 +1,46 @@
-# TinySR
+# TinyFaceSR
 
-TinySR captures OpenMV video and photographs, finds faces, and enlarges selected photo regions. It includes a small 4× CNN for camera integration and 3×/8× CNNs for reconstruction and generative training.
+TinyFaceSR captures photographs with the OpenMV Cam RT1062 and uses neural networks to enlarge faces. The desktop viewer provides live video, photo browsing, face selection, model selection and result comparison.
+
+The camera runs two INT8 models: a compact 4× CNN and an 8× generative model that enlarges a 128×128 crop to 1024×1024. The 8× model extracts features once and enlarges them in tiles, allowing the camera to complete inference within its memory limits. The computer controls the camera and displays its results. Desktop mode also supports automatic face detection and larger 3×/8× models.
+
+## Results
+
+The project compares INT8 super-resolution with bicubic interpolation and checks tiled inference against the whole-model output. See [quantized faces](docs/quantized_faces.md) and [split inference](docs/split_inference.md) for the evaluation procedures. Generated detail is not necessarily present in the original scene.
+
+The models use [Flickr-Faces-HQ (FFHQ)](https://github.com/NVlabs/ffhq-dataset), introduced by Karras, Laine and Aila in [A Style-Based Generator Architecture for Generative Adversarial Networks](https://arxiv.org/abs/1812.04948). The dataset is licensed under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/); individual photographs retain their own licenses.
 
 ## Install
 
-Run these commands from the repository root with Python 3.10 or newer. The viewer also needs Tkinter, which comes with the standard Windows Python installer and may require a separate system package on Linux.
+From the repository root, use Python 3.10 or newer with Tkinter installed.
 
 ```powershell
 python -m venv .venv
 .venv/Scripts/python.exe -m pip install -e ".[camera,faces,metrics,test]"
 ```
 
-Install PyTorch in that environment using the appropriate command from [the PyTorch installer](https://pytorch.org/get-started/locally/). Choose a CUDA build for GPU inference or training, or CPU for desktop use without a supported GPU. On Linux, replace `.venv/Scripts/python.exe` with `.venv/bin/python`.
+Install [PyTorch](https://pytorch.org/get-started/locally/) with CUDA for GPU processing or CPU support otherwise. On Linux, use `.venv/bin/python` in place of `.venv/Scripts/python.exe`.
 
 ## Open the camera viewer
 
-Install the [camera-owned application](docs/camera_service.md) on the board first. Close OpenMV IDE so the viewer can own the USB connection, then run:
+Install the [camera application](docs/camera_service.md) and [8× model](docs/tiled_viewer.md). Close OpenMV IDE and run:
 
 ```powershell
 .venv/Scripts/python.exe -m tinysr camera view
 ```
 
-Camera mode is the default and connects automatically when exactly one OpenMV camera is recognized. Otherwise select its port and click **Connect**. **Take photo** saves and opens a photograph on the board. **Open photo** browses its Photos and Results folders; double-click a filename to display it. Draw a face rectangle on an original, choose the installed model, and click **Upscale face**. The board stores the result, which appears automatically; **Original** and **Result** switch between the two views. The larger desktop `.pt` models are available in desktop mode only.
+The viewer connects automatically to a single recognized camera. Otherwise, select its port and click **Connect**. Use **Take photo** or **Open photo**, draw a rectangle around a face, select C16 4× or Small GAN 8×, and click **Upscale face**. **Original** and **Result** switch views. C16 saves the enlarged full photograph on the camera; the GAN saves the enlarged face on the computer after camera inference.
 
 ## Use desktop processing
-
-For local photo storage, automatic face detection and desktop models, run:
 
 ```powershell
 .venv/Scripts/python.exe -m tinysr camera fetch-detector
 .venv/Scripts/python.exe -m tinysr camera view --backend desktop
 ```
 
-Click **Connect**. With one recognized OpenMV port, the viewer selects it automatically. Otherwise choose the port from the drop-down; it also accepts a manually typed port name. Click **Take photo** to save the displayed camera JPEG under ignored `work/camera_photos/`. **Open photo** opens a JPEG or PNG; **Live** returns to video.
+Connect the camera or open a local JPEG/PNG. Use **Detect faces** or draw a rectangle. **Aligned C16 4×** enlarges the photograph around the selected face. **Face crop** displays the model input. **Save result** exports the result.
 
-For a face crop, click **Detect faces**, select a face if several are found, then use **Aligned C16 4×**. **Face crop** shows the actual 64×64 input sent to C16. You can draw a rectangle instead of using detection. **Original**, **Result** and **Save result** let you inspect and save the enlargement. C16 works on 320×240 photos and keeps a bicubic background outside the selected face region.
-
-Place trained desktop 3×/8× `.pt` files in `models/library/` and commit them so other checkouts receive the same models. The viewer lists those filenames in **SR model** at startup; choose one and click **Enlarge original crop**. This feeds the original crop directly to the model and saves its full enlarged output. **Reduce and restore crop** deliberately reduces the crop first, runs the model, and resamples its output back to the original crop dimensions for comparison. The reduction control applies only to this restoration test. Both actions run on the computer and preserve the original photo.
+Select a 3× or 8× checkpoint from `models/library/`. **Enlarge original crop** produces the full enlarged face. **Reduce and restore crop** reduces the crop first, then reconstructs it at the original size for comparison. Desktop photographs and results remain under `work/`.
 
 ## Development and technical reference
 
@@ -46,4 +50,4 @@ Place trained desktop 3×/8× `.pt` files in `models/library/` and commit them s
 .venv/Scripts/python.exe -m tinysr --help
 ```
 
-[Operations](docs/operations.md) covers data preparation, training, evaluation and camera execution. [Model interfaces](docs/model_interface.md) defines the architectures, pixel units, crop geometry and measurement limits. Source lives in `src/tinysr/`; behavioral checks live in `tests/`. `work/` and `results/` are ignored locations for generated outputs, photos, datasets and checkpoints.
+[Operations](docs/operations.md) covers training, evaluation and deployment. [Model interfaces](docs/model_interface.md) describes the networks and their inputs and outputs. Source is in `src/tinysr/`, tests in `tests/`, and generated files in ignored `work/` and `results/` directories.

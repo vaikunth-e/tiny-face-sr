@@ -1,25 +1,16 @@
-# Camera-owned tiled GAN demonstration
+# Standalone tiled GAN demonstration
 
-This demonstration uses the accepted residual C64/B16 8x GAN's existing verified INT8 split files. It calculates the feature tensor once, owns a 1 MiB signed-integer cache, releases that interpreter, then runs the original 64 overlapping enlargement regions. The original quantization and shifted boundary schedule remain unchanged. Each RGB correction is added to a bicubic background on the camera. No result or intermediate file is written to camera flash.
+This command runs the same camera calculation as the [viewer](tiled_viewer.md), with the viewer and IDE closed. It extracts features once, retains a 1 MiB INT8 cache and runs 64 enlargement regions. The camera composes a 1024×1024 RGB565 result and transfers it to the computer.
 
-The default measurement is a memory check, not a photograph demonstration. It uses synthetic input, retains the complete feature cache, allocates a 1024x1024 RGB565 framebuffer and predicts one enlargement region. This checks the important simultaneous allocations. It refuses floating-point callbacks. Passing this does not establish all 64 calls are stable, image quality, or whole-application peak RAM.
+Use OpenMV firmware 5.0.1 or newer and the [verified split components](split_inference.md). Back up `main.py`, `TinyFaceSR/` and ROMFS before updating firmware. Preserve camera storage when flashing.
 
-The run action captures one QVGA frame, takes the square beginning at x=96/y=56 with side 128, and makes a 1024x1024 face image. There is no face detector or automatic tracking in this first standalone demonstration. Place a face inside that centered square, or supply --roi X Y SIDE. A different side is bicubically resized to 128. --photo NAME instead reads that existing file inside TinyFaceSR/photos; it does not read a host photograph. This is a face-only result, not a full-frame face/background composite.
+```sh
+python -m tinysr.evaluation.tiled_demo check --output work/tiled_check
+python -m tinysr.evaluation.tiled_demo run --output work/tiled_run
+```
 
-The final RGB565 framebuffer is published through Image.flush and downloaded through the existing USBDBG get_jpeg path used for camera viewing. The PC writes result.jpg. Neither the neural calculation nor the bicubic background is performed by the PC. The transmitted viewing image is JPEG and the camera compositor uses RGB565 and OpenMV bicubic interpolation, so final pixels need not equal the desktop RGB/PIL renderer. Raw model schedule agreement does not remove these representation differences. JPEG encoding quality is controlled by firmware preview settings; no lossless-output claim is made.
+`check` uses synthetic input, retains the feature cache, allocates the output framebuffer and runs one enlargement region. `load-check` stops after loading the feature model. `run` executes the complete image. Use `--roi X Y SIDE` to change the default centered 128-square crop or `--photo NAME` to use a saved camera photograph. `--review` selects the verified component review.
 
-The temporary program retains the completed framebuffer until the host downloads it and stops the program. The host validates transfer dimensions/JPEG through the maintained transport. Output and console stay in a new ignored work/tiled_demo_NN folder. The allowlisted metrics_only.zip contains only the numerical device report. Never share result.jpg or console_local.txt if they contain private camera material.
+The output is a face-only image. The camera publishes it through `Image.flush`; the host saves the received image and numeric report in the selected output folder. The temporary program does not write result images to camera storage. Reconnect after execution to restore the resident app. Keep photographs and console files local; share only `metrics_only.zip`.
 
-## Firmware and preparation
-
-The documented OpenMV 5.0.1 ml.Model callback supplies raw native output tensors. The old 4.5.9 wrapper observed in the physical benchmark automatically returns float32 and failed allocating its feature copy. This tool requires firmware 5.0.1 or newer and also checks actual signed one-byte output at runtime. No internal native-parent API or custom firmware is used.
-
-Before changing firmware, close the viewer and IDE and run the package Backup.ps1. It verifies local copies of camera main.py and TinyFaceSR, including photos/models/configuration. These are private local backups, not metrics to upload. Use OpenMV IDE's firmware-update workflow for the detected RT1062 and select a release providing the documented API. Keep filesystem erasure disabled when offered. The package does not flash firmware or overwrite camera boot files. Updating firmware can change resident-app compatibility; preview/service behavior must be retested afterward. Retain the previous firmware as a rollback option.
-
-After reconnecting and closing the IDE, run the package runner with -Action Check. It requires the already installed two benchmark components and the passed work/split_int8_02 review. If firmware flashing erased the model files, reinstall the verified split components using the existing split-camera Install command before running this tool. Do not recreate or recalibrate the models.
-
-Only after Check completes should Run be used. This invokes all 64 tiles and downloads the result automatically. Progress reports identify feature extraction and completed tiles. Several minutes of neural time plus Python composition are expected; only device measurements can establish total time. Existing reports and results are not overwritten. A failure keeps partial PC status and console and stops the temporary program. Reconnect afterward before using the resident application.
-
-This is a command-line demonstration using the existing execution and transfer code. The viewer is closed during it; GUI initiation and automatic face detection remain subsequent integration work. No optimized native scheduling, folding or new training is introduced.
-
-Sources: [raw callback contract](https://docs.openmv.io/v5.0.1/library/omv.ml.html), [Image.flush](https://docs.openmv.io/v5.0.1/library/omv.image.Image.html), [firmware updates](https://docs.openmv.io/dev/openmvcam/tutorial/tools/ide/firmware.html).
+References: [raw callbacks](https://docs.openmv.io/v5.0.1/library/omv.ml.html), [Image.flush](https://docs.openmv.io/v5.0.1/library/omv.image.Image.html).
