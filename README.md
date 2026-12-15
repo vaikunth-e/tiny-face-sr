@@ -154,4 +154,4 @@ The [operations guide](docs/operations.md) covers training, evaluation and conve
 
 [FFHQ / StyleGAN](https://arxiv.org/abs/1812.04948) · [ESRGAN](https://arxiv.org/abs/1809.00219) · [BasicSR](https://github.com/XPixelGroup/BasicSR) · [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) · [OpenMV](https://docs.openmv.io/)
 
-FFHQ is distributed under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/); individual photographs retain their respective licenses. The figures come from the TinyFaceSR project presentation.
+FFHQ is distributed under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/).
