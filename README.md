@@ -2,24 +2,26 @@
 
 **Face super-resolution for compact cameras.**
 
-TinyFaceSR enlarges faces in photographs using neural networks trained to reconstruct facial structure and texture. The system runs a 1.67-million-parameter GAN generator directly on the [OpenMV Cam RT1062](https://openmv.io/products/openmv-cam-rt), producing a 1024 × 1024 image from a 128 × 128 face crop. It also includes a desktop application for image capture, face detection and super-resolution, and the software used to train, evaluate and deploy the models.
+TinyFaceSR reconstructs faces in low-resolution photographs using neural networks. It runs a 1.67-million-parameter GAN generator directly on the [OpenMV Cam RT1062](https://openmv.io/products/openmv-cam-rt), enlarging a 128 × 128 face to 1024 × 1024. The desktop application supports inference on both the camera and a computer. The repository includes the code used to train, evaluate and adapt the models to embedded hardware.
 
-![Low-resolution input, bicubic enlargement, TinyFaceSR INT8 reconstruction and reference](docs/images/readme/reconstruction.png)
+![Comparison of a low-resolution face, bicubic interpolation, TinyFaceSR INT8 and the reference](docs/images/readme/reconstruction.png)
 
-*From left to right: 64 × 64 input, bicubic reconstruction, TinyFaceSR INT8 and reference. The network produces a 512 × 512 image; the results are shown at 256 × 256 for comparison with the reference.*
+*From left to right: 64 × 64 input, bicubic reconstruction, TinyFaceSR INT8 and reference. The model produces a 512 × 512 image, resized here to 256 × 256 to match the reference.*
+
+[Getting started](#getting-started) · [Neural networks and training](#neural-networks-and-training) · [Running the GAN on the camera](#running-the-gan-on-the-camera) · [Research and evaluation](#research-and-evaluation)
 
 ## Using TinyFaceSR
 
-The camera captures 320 × 240 photographs and streams a live preview over USB. In the desktop viewer, users can capture or open a photograph, select a face, choose a model and compare the original with the reconstructed image.
+The OpenMV captures 320 × 240 photographs and streams a live preview over USB. In the desktop viewer, users can take or open a photograph, select a face, choose a model and switch between the original image and the result.
 
-- **Camera inference:** the OpenMV runs the quantized generator and constructs the enlarged face. The desktop receives and saves the result.
-- **Desktop inference:** PyTorch runs 3× and 8× models on a CPU or CUDA GPU. OpenCV's YuNet detector locates faces and supplies landmarks for alignment. Users can also select faces manually or open local JPEG and PNG files.
+- **Camera inference:** The camera runs the INT8 generator and reconstructs the enlarged face. The desktop application receives and saves the finished image.
+- **Desktop inference:** PyTorch runs 3× and 8× models on a CPU or CUDA GPU. OpenCV's YuNet detector locates faces and identifies facial landmarks that the application uses to align them. Users can also select faces manually and process local JPEG or PNG files.
 
-A resident MicroPython application handles camera control, autonomous capture and image storage. It communicates with the Tkinter viewer over USB serial, using sequence identifiers and SHA-256 digests to check responses. Originals are kept separately from processed images.
+The camera runs a MicroPython application that handles image capture and storage, including scheduled captures without a connected computer. The Tkinter viewer sends commands over USB serial and uses sequence identifiers to match responses to commands and SHA-256 hashes to check for corruption. Original photographs are stored separately from reconstructed images.
 
 ## Neural networks and training
 
-The models predict the difference between a bicubic enlargement and a high-resolution face. They extract features at the input resolution, refine them through residual blocks and enlarge them using PixelShuffle, which rearranges feature channels into new pixel positions. The predicted RGB correction is added to the bicubic image.
+The networks learn what to add to a bicubic enlargement rather than reconstructing the entire image from scratch. The generator extracts features at the input resolution, enlarges them and predicts an RGB correction to add to the bicubic image.
 
 | Generator | Feature channels | Network body | 3× parameters | 8× parameters |
 | --- | ---: | --- | ---: | ---: |
@@ -27,72 +29,101 @@ The models predict the difference between a bicubic enlargement and a high-resol
 | Large residual | 128 | 32 residual blocks | 10.93M | 11.37M |
 | Residual dense (ESRGAN-inspired) | 64 | 23 groups of 3 dense blocks | 16.92M | 17.03M |
 
-The compact 8× generator contains 38 convolutions. Each residual block uses two 3 × 3 convolutions and a skip connection. Three convolution-and-PixelShuffle stages double the width and height successively, from 128 to 256, 512 and 1024 pixels. The compact architecture has 85% fewer parameters than the large 8× residual model.
+The compact 8× generator has 38 convolutions and 85% fewer parameters than the large 8× residual model. It extracts features at 128 × 128, then doubles their width and height three times to reach 1024 × 1024.
 
-Training uses [FFHQ](https://github.com/NVlabs/ffhq-dataset), with fixed splits of 20,000 training, 100 validation and 100 test images, and a nested 5,000-image training subset. Low-resolution inputs are generated by reducing the reference images. Experiments compare three objectives:
+![Compact 8× generator architecture showing the feature extractor, long skip connection, three upsampling stages and bicubic residual addition](docs/images/readme/generator-architecture.png)
 
-- Pixel loss: compares RGB values with the reference.
-- Perceptual loss: also compares features extracted by VGG19.
-- Adversarial loss: adds feedback from a discriminator trained to distinguish generated images from real ones.
+Each residual block uses two 3 × 3 convolutions to compute a correction, scales it by 0.1 and adds it to the input. Each upsampling block uses a convolution to expand 64 channels to 256. PixelShuffle rearranges these values into neighboring pixels, doubling the width and height and returning the channel count to 64.
 
-The PyTorch training framework uses Adam, learning-rate scheduling, exponential moving averages and resumable checkpoints. Slurm scripts schedule dependent GPU jobs and collect results at matched training steps. The discriminator and VGG19 are used during training, not generator inference.
+<details>
+<summary>Residual and upsampling block diagrams</summary>
+
+![Residual block with two convolutions, ReLU, scaling and a skip connection; upsampling block with convolution and PixelShuffle](docs/images/readme/generator-blocks.png)
+
+</details>
+
+Training pairs come from [Flickr-Faces-HQ (FFHQ)](https://github.com/NVlabs/ffhq-dataset): a reduced face serves as the input and the original as the target. The dataset manifests define 20,000 training images, 100 validation images and 100 test images, with a 5,000-image subset for smaller experiments.
+
+The experiments compare three training objectives:
+
+- **Pixel loss:** Penalizes differences between the reconstructed and reference RGB values.
+- **Perceptual loss:** Also compares features extracted from both images by VGG19, encouraging the generator to reproduce image structure and texture.
+- **Adversarial loss:** Adds feedback from a discriminator trained to distinguish generated images from real ones.
+
+Only the generator runs during inference. Training uses Adam, learning-rate schedules, exponential moving averages of model weights and resumable checkpoints. Slurm scripts schedule dependent GPU jobs and collect results at matched training steps for comparison.
 
 ## Running the GAN on the camera
 
-The compact generator was exported to TensorFlow Lite as a 1.68 MiB INT8 model. Quantization reduces the storage for each weight and activation value from four bytes to one byte. The larger memory saving comes from changing how the generator executes.
+The compact generator was exported as a 1.68 MiB TensorFlow Lite INT8 model. Each quantized weight or activation occupies one byte instead of four. The model fits in flash. The challenge is finding enough RAM for the intermediate feature maps.
 
-The camera has 32 MiB of physical RAM and a measured firmware heap of 8.07 MiB. In the unsplit generator, the last upsampling stage produces a 1024 × 1024 × 64 INT8 tensor, which alone requires 64 MiB. TinyFaceSR avoids allocating that tensor by splitting the generator before upsampling:
+The OpenMV has 32 MiB of physical RAM and a measured firmware heap of 8.07 MiB. Without tiling, the final upsampling stage alone produces a 1024 × 1024 × 64 INT8 feature map occupying 64 MiB.
 
-1. Extract the features for the entire 128 × 128 input and store the resulting 1 MiB INT8 tensor.
-2. Release the feature interpreter and reuse its memory for the enlargement head.
-3. Enlarge 64 feature windows in sequence. Each 20 × 20 window contains a 16 × 16 core and surrounding pixels needed by the convolutions.
-4. Retain each 128 × 128 output core, assemble the corrections and add them to the bicubic image on the camera.
+<p align="center">
+  <img src="docs/images/readme/memory-budget.png" width="620" alt="Memory comparison: 64 MiB full feature array, 32 MiB physical RAM and 8.07 MiB firmware heap">
+</p>
 
-| Measurement | Value |
+To run the model within the available memory, we split the generator into two parts before the first upsampling stage:
+
+1. The camera extracts the features for the entire 128 × 128 input and saves the 1 MiB feature map. It then releases the first model before loading the upsampling head.
+2. The upsampling head processes 64 windows in sequence. Each window is 20 × 20, with a 16 × 16 center and surrounding pixels that supply the context needed by the convolutions.
+3. The camera keeps the corresponding 128 × 128 output from the center of each window, joins the pieces and adds the resulting correction to the bicubic image.
+
+| Measurement | Result |
 | --- | ---: |
-| Largest feature array, whole-image execution | 64 MiB |
-| Largest feature array, tiled execution | 1.56 MiB |
+| Largest feature array without tiling | 64 MiB |
+| Largest feature array with tiling | 1.56 MiB |
 | Measured feature-extractor tensor arena | 5.02 MiB |
-| Whole versus tiled numerical agreement | Exact in all 8 tests |
 
-The split reduces the largest feature array by a factor of 41. All eight equivalence tests matched at every integer output value and every final RGB pixel. Model files can also be mapped directly from the camera's ROM filesystem, avoiding a separate RAM copy of their weights.
+Tiling reduces the largest feature array by a factor of 41. In all eight tests, the whole-image and tiled implementations produced identical INT8 corrections and final RGB pixels. The camera can also read model weights directly from flash rather than copying them into RAM.
 
-![Reference, bicubic reconstruction, whole INT8 and tiled INT8 reconstruction](docs/images/readme/tiled-inference.png)
+![Reference, bicubic reconstruction, whole-image INT8 and tiled INT8 reconstruction](docs/images/readme/tiled-inference.png)
 
-*From left to right: reference, bicubic reconstruction, whole-image INT8 and tiled INT8. Both INT8 implementations use the same weights and input.*
+*From left to right: reference, bicubic reconstruction, whole-image INT8 and tiled INT8.*
 
-The [conversion pipeline](docs/deployment.md) transfers PyTorch weights to TensorFlow, accounts for differences in PixelShuffle and DepthToSpace channel ordering, checks floating-point agreement and exports a full-INT8 correction network. Model manifests record hashes, tensor shapes and quantization parameters. See [split inference](docs/split_inference.md) and [flash-backed model loading](docs/rom_models.md) for the implementation.
+The [conversion code](docs/deployment.md) transfers PyTorch weights to TensorFlow and accounts for differences in PixelShuffle and DepthToSpace channel ordering. It compares the floating-point outputs before INT8 conversion. At load time, the runtime checks model hashes, tensor shapes and quantization parameters against the model manifests. See [split inference](docs/split_inference.md) and [model storage in flash](docs/rom_models.md).
 
 ## Research and evaluation
 
 ### Quantization and model compression
 
+Comparing PyTorch FP32 with TensorFlow Lite FP32 tests the conversion between frameworks. Comparing the two TensorFlow Lite outputs isolates the effect of quantization.
+
 ![Reference, 64 × 64 input and bicubic reconstruction](docs/images/readme/quantization-inputs.png)
 
-*Reference, reduced input and bicubic reconstruction.*
+*Reference · 64 × 64 input · Bicubic*
 
-![PyTorch FP32, TFLite FP32 and TFLite INT8 reconstruction](docs/images/readme/quantization-outputs.png)
+![PyTorch FP32, TFLite FP32 and TFLite INT8 reconstructions](docs/images/readme/quantization-outputs.png)
 
-*PyTorch FP32, TFLite FP32 and TFLite INT8 outputs, in that order. Each model reconstructs 512 × 512 pixels; the images are shown at 256 × 256.*
+*PyTorch FP32 · TensorFlow Lite FP32 · TensorFlow Lite INT8. The 512 × 512 model outputs are shown at the 256 × 256 reference resolution.*
 
-The [quantization study](docs/quality_study.md) compares ordinary fine-tuning, quantization-aware training (QAT), knowledge distillation and their combination using the same compact architecture. QAT simulates integer rounding and scaling during training; distillation uses the output of a larger generator as an additional training target. The original compact GAN was selected for deployment.
+The [quantization study](docs/quality_study.md) compares ordinary fine-tuning, quantization-aware training (QAT), knowledge distillation and their combination, keeping the compact architecture fixed. QAT simulates rounding and scaling during training so the weights can adapt to integer inference. Distillation adds the output of a larger generator as a training target. We kept the original compact GAN because it scored better on LPIPS.
 
-### Identity-preserving super-resolution
+### Preserving facial identity
 
-A separate study adds an identity loss to RGB reconstruction loss during training. A frozen FaceNet network generates 512-dimensional embeddings for the reconstructed face and its reference. Training minimizes the cosine distance between these embeddings, weighted by 0.05. The identity network is not needed during inference.
+Matching RGB values does not guarantee that a reconstruction preserves the features that distinguish one face from another. We trained two networks using FaceNet to represent the reconstructed and reference faces as 512-dimensional embeddings. We add the cosine distance between the embeddings, multiplied by 0.05, to the RGB L1 loss. FaceNet’s weights stay fixed during training, and the network is not needed during inference.
 
-| Model | Identity cosine loss reduction (VGGFace2) | Independent CASIA-WebFace evaluator |
+<p align="center">
+  <img src="docs/images/readme/identity-training.png" width="400" alt="Identity loss training: reconstructed and reference faces pass through frozen FaceNet, and the cosine loss between their embeddings updates the super-resolution network">
+</p>
+
+| Model | Cosine loss reduction (VGGFace2) | Cosine loss reduction (CASIA-WebFace) |
 | --- | ---: | ---: |
 | C32 4× INT8 (20,976 parameters) | 16.36% | 15.59% |
 | C64 8× FP32 (1,665,283 parameters) | 15.27% | 10.73% |
 
-Identity improvements are measured against the corresponding L1-trained baselines. The C32 result demonstrates that the improvement survives integer quantization.
+Both models reduce identity loss relative to their L1-only baselines, including when tested with a separately trained FaceNet model. The C32 results show that the improvement survives INT8 conversion.
 
-### Execution optimization and benchmarking
+![Identity-aware reconstruction compared with low-resolution input, bicubic, L1-only reconstruction and ground truth](docs/images/readme/identity-reconstruction.png)
 
-The [execution research](docs/execution_speed.md) includes a C++17 streaming implementation that retains three rows per convolution stage, using 585,728 bytes of row buffers. A separate floating-point experiment folds the linear interior of the enlargement head into one 5 × 5 convolution and an 8× shuffle, reducing the theoretical convolution cost of that mapping from 52.55 to 5.03 GMAC.
+*Example from the C32 INT8 experiment. VGGFace2 and CASIA scores in the image are cosine similarities (higher is better).*
 
-Evaluation tools measure reconstruction error (L1, PSNR, SSIM), perceptual similarity (LPIPS), face detection accuracy, numerical agreement between model formats, and camera memory and execution time. The project compares models against bicubic interpolation, Real-ESRGAN and CodeFormer, with visual comparisons and human preference ratings. Controlled reconstruction tests reduce a known reference crop and resize the model output back to the reference dimensions for comparison.
+### Inference speed and model evaluation
+
+The [execution research](docs/execution_speed.md) explores two alternatives to tiling. A C++17 streaming implementation keeps three rows per convolution stage instead of full feature maps, using 585,728 bytes of row buffers. A floating-point experiment folds the linear interior of the upsampling head into one 5 × 5 convolution and an 8× shuffle, reducing its theoretical convolution cost from 52.55 to 5.03 GMAC.
+
+To test reconstruction quality, we reduce a reference image, run super-resolution and resize the output to the reference dimensions. L1 and PSNR measure differences in pixel values, SSIM measures structural similarity, and LPIPS compares learned image features. We compare TinyFaceSR with bicubic interpolation, Real-ESRGAN and CodeFormer on the same images. Reviewers can also choose which result they prefer and flag visible artifacts.
+
+Other tests measure face detection accuracy and check that model conversion preserves the expected output. On the camera, diagnostics record memory use and time spent on inference, image composition and transfer separately. See the [evaluation guide](docs/operations.md#review-models) and [whole-face quantization review](docs/quantized_faces.md).
 
 ## Getting started
 
@@ -103,9 +134,9 @@ python -m venv .venv
 .venv/Scripts/python.exe -m pip install -e ".[camera,faces,metrics,test]"
 ```
 
-On Linux, replace `.venv/Scripts/python.exe` with `.venv/bin/python`.
+On Linux, use `.venv/bin/python` in place of `.venv/Scripts/python.exe`.
 
-**Desktop inference:**
+### Desktop inference
 
 ```powershell
 .venv/Scripts/python.exe -m tinysr camera fetch-detector
@@ -114,13 +145,15 @@ On Linux, replace `.venv/Scripts/python.exe` with `.venv/bin/python`.
 
 Open an image, select a face and choose a checkpoint from `models/library/`.
 
-**Camera inference:** install the [camera application](docs/camera_service.md) and [split model](docs/tiled_viewer.md) on an OpenMV Cam RT1062 running firmware 5.0.1 or newer with raw signed INT8 callbacks. Close OpenMV IDE and launch:
+### Camera inference
+
+Install the [camera application](docs/camera_service.md) and [split 8× model](docs/tiled_viewer.md) on an OpenMV Cam RT1062 running firmware 5.0.1 or newer with raw signed INT8 callbacks. Close OpenMV IDE and launch the viewer:
 
 ```powershell
 .venv/Scripts/python.exe -m tinysr camera view
 ```
 
-Capture or open a photograph, select a face and choose **Small GAN 8× (camera)**. Results are saved in `work/camera_gan_results/`.
+Take or open a photograph, select a face and choose **Small GAN 8× (camera)**. The viewer saves reconstructed faces in `work/camera_gan_results/`.
 
 ## Repository and documentation
 
@@ -128,14 +161,14 @@ Capture or open a photograph, select a face and choose **Small GAN 8× (camera)*
 | --- | --- |
 | [`src/tinysr/`](src/tinysr/) | Models, training, conversion, evaluation, camera software and CLI |
 | [`configs/`](configs/), [`data/manifests/`](data/manifests/) | Experiment configuration and dataset splits |
-| [`models/`](models/), [`scripts/`](scripts/) | Model artifacts and experiment launchers |
+| [`models/`](models/), [`scripts/`](scripts/) | Model files and experiment launchers |
 | [`requirements/`](requirements/), [`tests/`](tests/) | Dependencies and automated tests |
-| [`docs/`](docs/) | Technical and operational documentation |
+| [`docs/`](docs/) | Technical documentation and operating instructions |
 
-Start with the [operations guide](docs/operations.md) for training and evaluation, [model interfaces](docs/model_interface.md) for architecture details, or the [camera viewer guide](docs/tiled_viewer.md) for installation and use. The `tinysr` CLI also provides model audits and conversion commands; run `python -m tinysr --help` in the installed environment to explore them.
+The [operations guide](docs/operations.md) covers training, evaluation and conversion. See [model interfaces](docs/model_interface.md) for architecture details and [the camera viewer guide](docs/tiled_viewer.md) for installation and use. Run `python -m tinysr --help` in the installed environment for the full list of commands, including model audits.
 
 ## References
 
 [FFHQ / StyleGAN](https://arxiv.org/abs/1812.04948) · [ESRGAN](https://arxiv.org/abs/1809.00219) · [BasicSR](https://github.com/XPixelGroup/BasicSR) · [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) · [OpenMV](https://docs.openmv.io/)
 
-FFHQ is distributed under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/); individual photographs retain their respective licenses. The comparison images come from the TinyFaceSR project presentation.
+FFHQ is distributed under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/); individual photographs retain their respective licenses. The figures come from the TinyFaceSR project presentation.
