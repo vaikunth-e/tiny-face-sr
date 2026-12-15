@@ -21,17 +21,17 @@ The camera runs a MicroPython application that handles image capture and storage
 
 ## Neural networks and training
 
-The networks learn what to add to a bicubic enlargement rather than reconstructing the entire image from scratch. The generator extracts features at the input resolution, enlarges them and predicts an RGB correction to add to the bicubic image.
+The networks learn what to add to a bicubic enlargement, rather than reconstructing the entire image from scratch. The generator extracts features at the input resolution, enlarges them, and then predicts an RGB correction to add to the bicubic image, resulting in a corrected and high-quality image.
 
 | Generator | Feature channels | Network body | 3× parameters | 8× parameters |
 | --- | ---: | --- | ---: | ---: |
-| Compact residual | 64 | 16 residual blocks | 1.55M | 1.67M |
+| Small residual | 64 | 16 residual blocks | 1.55M | 1.67M |
 | Large residual | 128 | 32 residual blocks | 10.93M | 11.37M |
 | Residual dense (ESRGAN-inspired) | 64 | 23 groups of 3 dense blocks | 16.92M | 17.03M |
 
-The compact 8× generator has 38 convolutions and 85% fewer parameters than the large 8× residual model. It extracts features at 128 × 128, then doubles their width and height three times to reach 1024 × 1024.
+The small 8× generator has 38 convolutions and 85% fewer parameters than the large 8× residual model. It extracts features at 128 × 128, then doubles their width and height three times to reach 1024 × 1024.
 
-![Compact 8× generator architecture showing the feature extractor, long skip connection, three upsampling stages and bicubic residual addition](docs/images/readme/generator-architecture.png)
+![Small 8× generator architecture showing the feature extractor, long skip connection, three upsampling stages and bicubic residual addition](docs/images/readme/generator-architecture.png)
 
 Each residual block uses two 3 × 3 convolutions to compute a correction, scales it by 0.1 and adds it to the input. Each upsampling block uses a convolution to expand 64 channels to 256. PixelShuffle rearranges these values into neighboring pixels, doubling the width and height and returning the channel count to 64.
 
@@ -54,7 +54,7 @@ Only the generator runs during inference. Training uses Adam, learning-rate sche
 
 ## Running the GAN on the camera
 
-The compact generator was exported as a 1.68 MiB TensorFlow Lite INT8 model. Each quantized weight or activation occupies one byte instead of four. The model fits in flash. The challenge is finding enough RAM for the intermediate feature maps.
+The small generator was exported as a 1.68 MiB TensorFlow Lite INT8 model: this results in each quantized weight or activation occupying one byte instead of four, enabling the model to fit in flash. However, while the model can be made to fit on the camera with minimal perceptual loss, this doesn't solve the challenge of the camera lacking enough RAM for the intermediate feature maps generated during the upsampling stages.
 
 The OpenMV has 32 MiB of physical RAM and a measured firmware heap of 8.07 MiB. Without tiling, the final upsampling stage alone produces a 1024 × 1024 × 64 INT8 feature map occupying 64 MiB.
 
@@ -80,7 +80,7 @@ Tiling reduces the largest feature array by a factor of 41. In all eight tests, 
 
 *From left to right: reference, bicubic reconstruction, whole-image INT8 and tiled INT8.*
 
-The [conversion code](docs/deployment.md) transfers PyTorch weights to TensorFlow and accounts for differences in PixelShuffle and DepthToSpace channel ordering. It compares the floating-point outputs before INT8 conversion. At load time, the runtime checks model hashes, tensor shapes and quantization parameters against the model manifests. See [split inference](docs/split_inference.md) and [model storage in flash](docs/rom_models.md).
+The [conversion code](docs/deployment.md) transfers PyTorch weights to TensorFlow and accounts for differences in PixelShuffle and DepthToSpace channel ordering. It compares the floating-point outputs before INT8 conversion. At load time, the runtime checks model hashes, tensor shapes and quantization parameters against the model manifests. See: [split inference](docs/split_inference.md) and [model storage in flash](docs/rom_models.md).
 
 ## Research and evaluation
 
@@ -96,32 +96,13 @@ Comparing PyTorch FP32 with TensorFlow Lite FP32 tests the conversion between fr
 
 *PyTorch FP32 · TensorFlow Lite FP32 · TensorFlow Lite INT8. The 512 × 512 model outputs are shown at the 256 × 256 reference resolution.*
 
-The [quantization study](docs/quality_study.md) compares ordinary fine-tuning, quantization-aware training (QAT), knowledge distillation and their combination, keeping the compact architecture fixed. QAT simulates rounding and scaling during training so the weights can adapt to integer inference. Distillation adds the output of a larger generator as a training target. We kept the original compact GAN because it scored better on LPIPS.
-
-### Preserving facial identity
-
-Matching RGB values does not guarantee that a reconstruction preserves the features that distinguish one face from another. We trained two networks using FaceNet to represent the reconstructed and reference faces as 512-dimensional embeddings. We add the cosine distance between the embeddings, multiplied by 0.05, to the RGB L1 loss. FaceNet’s weights stay fixed during training, and the network is not needed during inference.
-
-<p align="center">
-  <img src="docs/images/readme/identity-training.png" width="400" alt="Identity loss training: reconstructed and reference faces pass through frozen FaceNet, and the cosine loss between their embeddings updates the super-resolution network">
-</p>
-
-| Model | Cosine loss reduction (VGGFace2) | Cosine loss reduction (CASIA-WebFace) |
-| --- | ---: | ---: |
-| C32 4× INT8 (20,976 parameters) | 16.36% | 15.59% |
-| C64 8× FP32 (1,665,283 parameters) | 15.27% | 10.73% |
-
-Both models reduce identity loss relative to their L1-only baselines, including when tested with a separately trained FaceNet model. The C32 results show that the improvement survives INT8 conversion.
-
-![Identity-aware reconstruction compared with low-resolution input, bicubic, L1-only reconstruction and ground truth](docs/images/readme/identity-reconstruction.png)
-
-*Example from the C32 INT8 experiment. VGGFace2 and CASIA scores in the image are cosine similarities (higher is better).*
+The [quantization study](docs/quality_study.md) compared post-training quantization, quantization-aware training (QAT), knowledge distillation as well as the combination of QAT and knowledge distillation. QAT simulates rounding and scaling during training so the weights can adapt to integer inference. Distillation adds the output of a larger generator as a training target; we used the dense GAN as the teacher in that case. We kept the original small GAN compressed with only post-training quantization (PTQ) because it scored better on LPIPS (Learned Perceptual Image Patch Similarity; computed by passing the reference image and the reconstructed image through a pre-trained network, such as AlexNet, then computing the squared differences between feature maps) than all other options.
 
 ### Inference speed and model evaluation
 
-The [execution research](docs/execution_speed.md) explores two alternatives to tiling. A C++17 streaming implementation keeps three rows per convolution stage instead of full feature maps, using 585,728 bytes of row buffers. A floating-point experiment folds the linear interior of the upsampling head into one 5 × 5 convolution and an 8× shuffle, reducing its theoretical convolution cost from 52.55 to 5.03 GMAC.
+The [execution research](docs/execution_speed.md) explored two alternatives to tiling. A C++17 streaming implementation keeps three rows per convolution stage instead of full feature maps, using 585,728 bytes of row buffers. A floating-point experiment folds the linear interior of the upsampling head into one 5 × 5 convolution and an 8× shuffle, reducing its theoretical convolution cost from 52.55 to 5.03 GMAC.
 
-To test reconstruction quality, we reduce a reference image, run super-resolution and resize the output to the reference dimensions. L1 and PSNR measure differences in pixel values, SSIM measures structural similarity, and LPIPS compares learned image features. We compare TinyFaceSR with bicubic interpolation, Real-ESRGAN and CodeFormer on the same images. Reviewers can also choose which result they prefer and flag visible artifacts.
+To test reconstruction quality, we reduce a reference image's quality (with bicubic downsampling), run super-resolution and resize the output to the reference dimensions. L1 and PSNR measure differences in pixel values, SSIM measures structural similarity, and LPIPS compares learned image features. We compare TinyFaceSR with bicubic interpolation, Real-ESRGAN and CodeFormer on the same images. Reviewers can also choose which result they prefer and flag visible artifacts.
 
 Other tests measure face detection accuracy and check that model conversion preserves the expected output. On the camera, diagnostics record memory use and time spent on inference, image composition and transfer separately. See the [evaluation guide](docs/operations.md#review-models) and [whole-face quantization review](docs/quantized_faces.md).
 
