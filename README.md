@@ -68,6 +68,8 @@ To run the model within the available memory, we split the generator into two pa
 2. The upsampling head processes 64 windows in sequence. Each window is 20 × 20, with a 16 × 16 center and surrounding pixels that supply the context needed by the convolutions.
 3. The camera keeps the corresponding 128 × 128 output from the center of each window, joins the pieces and adds the resulting correction to the bicubic image.
 
+![Tiled upsampling process](docs/images/readme/tiling-process-simple.png)
+
 | Measurement | Result |
 | --- | ---: |
 | Largest feature array without tiling | 64 MiB |
