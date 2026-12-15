@@ -8,7 +8,7 @@ TinyFaceSR reconstructs faces in low-resolution photographs using neural network
 
 *From left to right: 64 × 64 input, bicubic reconstruction, TinyFaceSR INT8 and reference. The model produces a 512 × 512 image, resized here to 256 × 256 to match the reference.*
 
-[Getting started](#getting-started) · [Neural networks and training](#neural-networks-and-training) · [Running the GAN on the camera](#running-the-gan-on-the-camera) · [Research and evaluation](#research-and-evaluation)
+[Getting started](#getting-started) | [Neural networks and training](#neural-networks-and-training) | [Running the GAN on the camera](#running-the-gan-on-the-camera) | [Research and evaluation](#research-and-evaluation)
 
 ## Using TinyFaceSR
 
@@ -96,7 +96,7 @@ Comparing PyTorch FP32 with TensorFlow Lite FP32 tests the conversion between fr
 
 ![PyTorch FP32, TFLite FP32 and TFLite INT8 reconstructions](docs/images/readme/quantization-outputs.png)
 
-*PyTorch FP32 · TensorFlow Lite FP32 · TensorFlow Lite INT8. The 512 × 512 model outputs are shown at the 256 × 256 reference resolution.*
+*PyTorch FP32 | TensorFlow Lite FP32 | TensorFlow Lite INT8. The 512 × 512 model outputs are shown at the 256 × 256 reference resolution.*
 
 The [quantization study](docs/quality_study.md) compared post-training quantization, quantization-aware training (QAT), knowledge distillation as well as the combination of QAT and knowledge distillation. QAT simulates rounding and scaling during training so the weights can adapt to integer inference. Distillation adds the output of a larger generator as a training target; we used the dense GAN as the teacher in that case. We kept the original small GAN compressed with only post-training quantization (PTQ) because it scored better on LPIPS (Learned Perceptual Image Patch Similarity; computed by passing the reference image and the reconstructed image through a pre-trained network, such as AlexNet, then computing the squared differences between feature maps) than all other options.
 
